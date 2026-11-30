@@ -343,7 +343,7 @@ impl App {
             Some(s) => {
                 let p = &s.profiles[s.current_profile as usize - 1];
                 let bat = s.battery.map(|b| format!("  ·  {}%", b.percent)).unwrap_or_default();
-                format!("Model D2 Pro  ·  {} DPI\nProfile {}{bat}", p.active_dpi(), s.current_profile)
+                format!("{}  ·  {} DPI\nProfile {}{bat}", s.model, p.active_dpi(), s.current_profile)
             }
             None => match &self.disconnected {
                 Some(_) => "Inglorious  ·  mouse not found".into(),
@@ -425,7 +425,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.label(RichText::new("MODEL D2 PRO").size(20.0).strong().color(TEXT));
+                        let title = self.snap.as_ref().map(|s| s.model).unwrap_or("Inglorious").to_uppercase();
+                        ui.label(RichText::new(title).size(20.0).strong().color(TEXT));
                         let sub = match &self.snap {
                             Some(s) => format!("{}  ·  firmware {}", s.link, s.fw_mouse),
                             None => "Inglorious".into(),
@@ -528,7 +529,8 @@ impl App {
         ui.horizontal(|ui| {
             tip(ui.label(RichText::new("PROFILE").size(12.0).strong().color(MUTED)), TIP_PROFILE);
             ui.add_space(6.0);
-            let opts: Vec<(u8, String)> = (1..=PROFILES)
+            let nprof = self.snap.as_ref().map(|s| s.caps.profiles).unwrap_or(PROFILES);
+            let opts: Vec<(u8, String)> = (1..=nprof)
                 .map(|p| {
                     let mut l = p.to_string();
                     if p == current {
@@ -565,6 +567,7 @@ impl App {
         let live_active = self.snap.as_ref().map(|s| s.profiles[v].active);
         let busy = self.busy;
         let accent = self.accent;
+        let caps = self.snap.as_ref().map(|s| s.caps).unwrap_or(MODELS[0].caps);
         let prof = &mut self.edits[v];
         let mut quick: Option<usize> = None;
 
@@ -588,11 +591,11 @@ impl App {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     let b = egui::Button::new("+ Add stage").corner_radius(8).min_size(vec2(0.0, 30.0));
-                    let r = ui.add_enabled(prof.stages.len() < MAX_STAGES, b);
+                    let r = ui.add_enabled(prof.stages.len() < caps.max_stages, b);
                     if tip(r, ("Add stage", "Add another DPI step (up to 6). The DPI button on the mouse cycles through them in order.")).clicked() {
                         let last = prof.stages.last().map(|s| s.dpi).unwrap_or(800);
                         let n = prof.stages.len();
-                        prof.stages.push(Stage { dpi: (last.saturating_mul(2)).min(DPI_MAX), color: DEFAULT_COLORS[n] });
+                        prof.stages.push(Stage { dpi: (last.saturating_mul(2)).min(caps.dpi_max), color: DEFAULT_COLORS[n] });
                     }
                 });
             });
@@ -629,13 +632,14 @@ impl App {
                             ui.spacing_mut().slider_width = (ui.available_width() - right_w).max(60.0);
                             // Snap to 50 only when the user drags, so odd values like 810 are never altered by just viewing them.
                             let mut tmp = st.dpi;
-                            let slider = egui::Slider::new(&mut tmp, DPI_MIN..=DPI_MAX)
+                            let slider = egui::Slider::new(&mut tmp, caps.dpi_min..=caps.dpi_max)
                                 .logarithmic(true)
                                 .show_value(false)
                                 .trailing_fill(true);
                             let t = ("Stage DPI", "Drag to set this stage's sensitivity (snaps to 50). For an exact number, type it in the box.");
                             if tip(ui.add(slider), t).changed() {
-                                st.dpi = ((tmp + 25) / 50 * 50).clamp(DPI_MIN, DPI_MAX);
+                                let step = caps.dpi_step.max(50);
+                                st.dpi = ((tmp + step / 2) / step * step).clamp(caps.dpi_min, caps.dpi_max);
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let x = egui::Button::new(RichText::new("×").size(16.0).color(MUTED)).frame(false);
@@ -649,7 +653,7 @@ impl App {
                                 tip(
                                     ui.add(
                                         egui::DragValue::new(&mut st.dpi)
-                                            .range(DPI_MIN..=DPI_MAX)
+                                            .range(caps.dpi_min..=caps.dpi_max)
                                             .speed(10.0)
                                             .suffix(" dpi"),
                                     ),
@@ -675,7 +679,7 @@ impl App {
                     let b = egui::Button::new(RichText::new(preset.to_string()).size(12.0)).corner_radius(6);
                     if tip(ui.add(b), t).clicked() {
                         let a = prof.active;
-                        prof.stages[a].dpi = preset;
+                        prof.stages[a].dpi = preset.clamp(caps.dpi_min, caps.dpi_max);
                     }
                 }
             });
@@ -694,6 +698,7 @@ impl App {
     fn performance_card(&mut self, ui: &mut Ui) {
         let v = self.view as usize - 1;
         let accent = self.accent;
+        let caps = self.snap.as_ref().map(|s| s.caps).unwrap_or(MODELS[0].caps);
         let prof = &mut self.edits[v];
         card(ui, |ui| {
             ui.label(RichText::new("PERFORMANCE").size(12.0).strong().color(MUTED));
@@ -701,7 +706,7 @@ impl App {
             egui::Grid::new("perf").num_columns(2).spacing(vec2(24.0, 14.0)).show(ui, |ui| {
                 tip(ui.label("Polling rate"), TIP_POLL);
                 let mut hz = prof.polling.unwrap_or(1000);
-                let opts: Vec<(u16, String)> = POLL_RATES.iter().map(|&h| (h, format!("{h} Hz"))).collect();
+                let opts: Vec<(u16, String)> = caps.poll_rates.iter().map(|&h| (h, format!("{h} Hz"))).collect();
                 if segmented(ui, &mut hz, &opts, 76.0, accent, TIP_POLL) {
                     prof.polling = Some(hz);
                 }

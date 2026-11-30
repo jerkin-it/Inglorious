@@ -1,6 +1,6 @@
 # Inglorious
 
-**A tiny, open-source replacement for Glorious CORE, for the Glorious Model D2 Pro Wireless.**
+**A tiny, open-source replacement for Glorious CORE, for the Glorious Mice on Windows.**
 
 Change DPI, polling rate, lift-off distance, motion sync and debounce from a clean
 5 MB app that sits in your system tray. No account, no 500 MB Electron app, no
@@ -34,6 +34,9 @@ and opens instantly.
 | Device | Status |
 |---|---|
 | Model D2 Pro Wireless (1K), dongle and cable | ✅ Tested |
+| Model O Wireless (VID 258a, PID 2022 dongle / 2011 cable) | 🧪 Added, untested on hardware |
+| Model D, wired (VID 258a, PID 0033) | 🧪 Added, untested on hardware |
+| Model O / O-, wired (VID 258a, PID 0036) | 🧪 Added, untested on hardware |
 | Model O 2 Pro, Series One/Two Pro and other "Pro Wireless" mice | ❓ Probably the same protocol, but not supported yet ([help wanted](#adding-another-mouse)) |
 
 Windows 10/11, 64-bit.
