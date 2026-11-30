@@ -1,6 +1,6 @@
 # Inglorious
 
-**A tiny, open-source replacement for Glorious CORE, for the Glorious Model D2 Pro Wireless.**
+**A tiny, open-source replacement for Glorious CORE, for the Glorious Mice on Windows.**
 
 Change DPI, polling rate, lift-off distance, motion sync and debounce from a clean
 5 MB app that sits in your system tray. No account, no 500 MB Electron app, no
