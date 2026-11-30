@@ -1,0 +1,249 @@
+//! gdpi: command-line control for the Glorious Model D2 Pro Wireless.
+
+use inglorious::*;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+gdpi: Glorious Model D2 Pro command-line tool
+
+USAGE:
+    gdpi [--profile N] <command> [args]
+
+COMMANDS:
+    status                    Show everything (default)
+    battery                   Battery level
+    dpi <value>               Set DPI of the active stage (100-26000)
+    stages <dpi>... [--active N]
+                              Replace DPI stages, e.g. `gdpi stages 400 800 1600`
+    stage <n>                 Switch to DPI stage n (1-based)
+    profile <n>               Switch the mouse to profile n (1-3)
+    poll <hz>                 Polling rate: 125 | 250 | 500 | 1000
+    lod <low|high>            Lift-off distance
+    motionsync <on|off>       Motion sync
+    debounce <ms>             Click debounce, 0-16 ms
+    sleep <minutes|never>     Wireless sleep timeout (global)
+    raw <dest> <cat> <cmd> <len> [bytes...]
+                              Advanced: send a raw packet (hex values)
+
+OPTIONS:
+    -p, --profile N           Edit profile N instead of the active one
+    INGLORIOUS_DEBUG=1             Print raw HID packets
+";
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn arg<T: std::str::FromStr>(args: &[String], i: usize, what: &str) -> Result<T> {
+    args.get(i)
+        .ok_or_else(|| Error::Invalid(format!("missing {what}\n\n{USAGE}")))?
+        .parse()
+        .map_err(|_| Error::Invalid(format!("invalid {what}: {}", args[i])))
+}
+
+fn parse_hex(s: &str) -> Result<u8> {
+    let t = s.trim_start_matches("0x");
+    u8::from_str_radix(t, 16).map_err(|_| Error::Invalid(format!("bad hex byte: {s}")))
+}
+
+fn take_opt(args: &mut Vec<String>, names: &[&str]) -> Result<Option<String>> {
+    if let Some(i) = args.iter().position(|a| names.contains(&a.as_str())) {
+        if i + 1 >= args.len() {
+            return Err(Error::Invalid(format!("{} needs a value", args[i])));
+        }
+        let v = args.remove(i + 1);
+        args.remove(i);
+        return Ok(Some(v));
+    }
+    Ok(None)
+}
+
+fn run() -> Result<()> {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let profile_opt: Option<u8> = take_opt(&mut args, &["-p", "--profile"])?
+        .map(|v| v.parse().map_err(|_| Error::Invalid("bad --profile".into())))
+        .transpose()?;
+    let cmd = args.first().cloned().unwrap_or_else(|| "status".into());
+
+    if matches!(cmd.as_str(), "help" | "-h" | "--help" | "/?") {
+        print!("{USAGE}");
+        return Ok(());
+    }
+
+    let m = Mouse::open()?;
+    let cur = m.current_profile()?;
+    let p = profile_opt.unwrap_or(cur);
+
+    match cmd.as_str() {
+        "status" => status(&m)?,
+        "battery" => {
+            let b = m.battery()?;
+            println!("{}%{}", b.percent, if b.charging { " (charging)" } else { "" });
+        }
+        "dpi" => {
+            let v: u16 = arg(&args, 1, "DPI value")?;
+            if !(DPI_MIN..=DPI_MAX).contains(&v) {
+                return Err(Error::Invalid(format!("DPI must be {DPI_MIN}-{DPI_MAX}")));
+            }
+            let mut prof = m.read_profile(p)?;
+            let i = prof.active;
+            prof.stages[i].dpi = v;
+            m.set_dpi_stages(p, &prof.stages)?;
+            m.set_active_stage(p, i)?;
+            println!("Profile {p}, stage {}: {v} DPI", i + 1);
+        }
+        "stages" => {
+            let mut rest = args[1..].to_vec();
+            let active: Option<usize> = take_opt(&mut rest, &["--active", "-a"])?
+                .map(|v| v.parse().map_err(|_| Error::Invalid("bad --active".into())))
+                .transpose()?;
+            let dpis: Vec<u16> = rest
+                .iter()
+                .map(|s| s.parse::<u16>().map_err(|_| Error::Invalid(format!("bad DPI: {s}"))))
+                .collect::<Result<_>>()?;
+            if dpis.is_empty() || dpis.len() > MAX_STAGES {
+                return Err(Error::Invalid(format!("give 1-{MAX_STAGES} DPI values")));
+            }
+            if let Some(bad) = dpis.iter().find(|d| !(DPI_MIN..=DPI_MAX).contains(*d)) {
+                return Err(Error::Invalid(format!("DPI {bad} out of range {DPI_MIN}-{DPI_MAX}")));
+            }
+            let old = m.read_profile(p)?;
+            let stages: Vec<Stage> = dpis
+                .iter()
+                .enumerate()
+                .map(|(i, &dpi)| Stage {
+                    dpi,
+                    color: old.stages.get(i).map(|s| s.color).unwrap_or(DEFAULT_COLORS[i]),
+                })
+                .collect();
+            let idx = match active {
+                Some(n) if n >= 1 && n <= stages.len() => n - 1,
+                Some(_) => return Err(Error::Invalid("--active out of range".into())),
+                None => old.active.min(stages.len() - 1),
+            };
+            m.set_dpi_stages(p, &stages)?;
+            m.set_stage_colors(p, &stages)?;
+            m.set_active_stage(p, idx)?;
+            println!("Profile {p}: {}", fmt_stages(&stages, idx));
+        }
+        "stage" => {
+            let n: usize = arg(&args, 1, "stage number")?;
+            let prof = m.read_profile(p)?;
+            if n < 1 || n > prof.stages.len() {
+                return Err(Error::Invalid(format!("profile {p} has {} stages", prof.stages.len())));
+            }
+            m.set_active_stage(p, n - 1)?;
+            println!("Profile {p}: stage {n} ({} DPI)", prof.stages[n - 1].dpi);
+        }
+        "profile" => {
+            let n: u8 = arg(&args, 1, "profile number")?;
+            m.set_profile(n)?;
+            let prof = m.read_profile(n)?;
+            println!("Active profile: {n} ({} DPI)", prof.active_dpi());
+        }
+        "poll" => {
+            let hz: u16 = arg(&args, 1, "polling rate")?;
+            m.set_polling(p, hz)?;
+            println!("Profile {p}: polling {hz} Hz");
+        }
+        "lod" => {
+            let v = match args.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("low" | "0" | "1mm") => 0,
+                Some("high" | "1" | "2mm") => 1,
+                _ => return Err(Error::Invalid("lod must be low or high".into())),
+            };
+            m.set_lod(p, v)?;
+            println!("Profile {p}: lift-off {}", if v == 0 { "low" } else { "high" });
+        }
+        "motionsync" | "ms" => {
+            let on = match args.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
+                Some("on" | "1" | "true") => true,
+                Some("off" | "0" | "false") => false,
+                _ => return Err(Error::Invalid("motionsync must be on or off".into())),
+            };
+            m.set_motion_sync(p, on)?;
+            println!("Profile {p}: motion sync {}", if on { "on" } else { "off" });
+        }
+        "debounce" => {
+            let ms: u8 = arg(&args, 1, "debounce ms")?;
+            m.set_debounce(p, ms)?;
+            println!("Profile {p}: debounce {ms} ms");
+        }
+        "sleep" => {
+            let v = args.get(1).ok_or_else(|| Error::Invalid("sleep needs minutes or 'never'".into()))?;
+            let secs = if v.eq_ignore_ascii_case("never") {
+                None
+            } else {
+                let min: u16 = v.parse().map_err(|_| Error::Invalid("bad minutes".into()))?;
+                if !(1..=60).contains(&min) {
+                    return Err(Error::Invalid("sleep must be 1-60 minutes or 'never'".into()));
+                }
+                Some(min * 60)
+            };
+            m.set_sleep(secs)?;
+            println!("Sleep: {}", fmt_sleep(secs));
+        }
+        "raw" => {
+            let dest = parse_hex(args.get(1).map(String::as_str).unwrap_or(""))?;
+            let cat = parse_hex(args.get(2).map(String::as_str).unwrap_or(""))?;
+            let c = parse_hex(args.get(3).map(String::as_str).unwrap_or(""))?;
+            let len = parse_hex(args.get(4).map(String::as_str).unwrap_or(""))?;
+            let data: Vec<u8> = args.iter().skip(5).map(|s| parse_hex(s)).collect::<Result<_>>()?;
+            let r = m.transact(dest, cat, c, len, &data)?;
+            println!("{}", hex(&r));
+        }
+        other => return Err(Error::Invalid(format!("unknown command '{other}'\n\n{USAGE}"))),
+    }
+    Ok(())
+}
+
+fn fmt_stages(stages: &[Stage], active: usize) -> String {
+    stages
+        .iter()
+        .enumerate()
+        .map(|(i, s)| if i == active { format!("[{}]", s.dpi) } else { s.dpi.to_string() })
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+fn fmt_sleep(s: Option<u16>) -> String {
+    match s {
+        None => "never".into(),
+        Some(s) if s % 60 == 0 => format!("{} min", s / 60),
+        Some(s) => format!("{s} s"),
+    }
+}
+
+fn status(m: &Mouse) -> Result<()> {
+    let s = m.snapshot()?;
+    let fw = match &s.fw_dongle {
+        Some(d) => format!("mouse {} / dongle {d}", s.fw_mouse),
+        None => s.fw_mouse.clone(),
+    };
+    println!("Glorious Model D2 Pro  ·  {}  ·  firmware {fw}", s.link);
+    if let Some(b) = s.battery {
+        println!("Battery   {}%{}", b.percent, if b.charging { " (charging)" } else { "" });
+    }
+    println!("Sleep     {}", fmt_sleep(s.sleep_secs));
+    println!();
+    for (i, p) in s.profiles.iter().enumerate() {
+        let n = i as u8 + 1;
+        let mark = if n == s.current_profile { "*" } else { " " };
+        println!("{mark} Profile {n}   DPI {}", fmt_stages(&p.stages, p.active));
+        println!(
+            "              poll {}  ·  lift-off {}  ·  motion sync {}  ·  debounce {} ms",
+            p.polling.map(|h| format!("{h} Hz")).unwrap_or_else(|| "?".into()),
+            if p.lod == 0 { "low" } else { "high" },
+            if p.motion_sync { "on" } else { "off" },
+            p.debounce[0]
+        );
+    }
+    println!("\n* = active profile, [ ] = active DPI stage");
+    Ok(())
+}

@@ -1,2 +1,148 @@
 # Inglorious
-Inglorious is an open-source, lightweight configuration tool for Glorious gaming mice. Adjust DPI, polling rate, debounce time, and RGB lighting directly over USB HID. No background bloat or Glorious CORE required.
+
+**A tiny, open-source replacement for Glorious CORE, for the Glorious Model D2 Pro Wireless.**
+
+Change DPI, polling rate, lift-off distance, motion sync and debounce from a clean
+5 MB app that sits in your system tray. No account, no 500 MB Electron app, no
+background services.
+
+![Inglorious screenshot](docs/screenshot.png)
+
+## Why
+
+Glorious CORE is huge, slow to open, and changing DPI takes way too many clicks.
+Inglorious talks to the mouse directly over USB HID (the same commands CORE sends)
+and opens instantly.
+
+## Features
+
+- **DPI stages:** 1–6 per profile, 100–26,000 DPI, with a slider, an exact-value box,
+  one-click presets and per-stage colours
+- **3 onboard profiles:** edit any of them and switch the active one
+- **Performance:** polling rate (125–1000 Hz), lift-off distance, motion sync, click debounce
+- **Device:** battery level and charging state, sleep timeout, firmware versions
+- **Reads the real settings back from the mouse.** CORE only shows what it last sent.
+- **System tray:** close the window and it stays running in the tray. The tray menu switches profiles,
+  and hovering over the tray icon shows the current DPI and battery.
+- **Start with Windows** (optional), launching quietly to the tray
+- **Command-line tool** (`gdpi`) for scripts and hotkeys
+- The highlight colour follows the colour of your active DPI stage
+- Hover over any setting for a plain-English explanation
+
+## Supported devices
+
+| Device | Status |
+|---|---|
+| Model D2 Pro Wireless (1K), dongle and cable | ✅ Tested |
+| Model O 2 Pro, Series One/Two Pro and other "Pro Wireless" mice | ❓ Probably the same protocol, but not supported yet ([help wanted](#adding-another-mouse)) |
+
+Windows 10/11, 64-bit.
+
+## Install
+
+1. Download `inglorious.exe` (and `gdpi.exe` if you want the CLI) from
+   [**Releases**](../../releases/latest).
+2. Run it. Nothing to install.
+3. **Quit Glorious CORE** (and ideally remove it from startup). It talks to the mouse in
+   the background and can overwrite your settings when it starts.
+
+> Windows SmartScreen may warn about an unrecognised app because the exe isn't
+> code-signed. Click **More info → Run anyway**, or build it yourself (below). Release
+> binaries are built from this source by GitHub Actions; you can check the
+> workflow run for any release.
+
+## Using it
+
+- Edit anything, then press **Apply** (or **Ctrl+S**) to write it to the mouse.
+  **Revert** throws away your edits, and **Reload** re-reads the mouse.
+- Click a stage's ring to switch to that stage right away.
+- Closing the window keeps Inglorious running in the tray. To exit, right-click the tray icon and choose **Quit**.
+- **Start with Windows** is a toggle at the bottom of the window (it's also in the tray menu).
+
+## Command line
+
+```
+gdpi                              show all settings
+gdpi dpi 1600                     set the active stage's DPI
+gdpi stages 400 800 1600 3200 --active 2
+gdpi stage 3                      switch to stage 3
+gdpi profile 1                    switch to profile 1
+gdpi poll 1000                    125 | 250 | 500 | 1000
+gdpi lod low|high
+gdpi motionsync on|off
+gdpi debounce 4                   0–16 ms
+gdpi sleep 10 | never             minutes
+gdpi -p 3 dpi 800                 edit profile 3 instead of the active one
+```
+
+Example output:
+
+```
+Glorious Model D2 Pro  ·  Wireless  ·  firmware mouse 1.0.8.0 / dongle 1.0.8.0
+Battery   97%
+Sleep     7 min
+
+* Profile 1   DPI [800]  1600  3200
+              poll 1000 Hz  ·  lift-off high  ·  motion sync on  ·  debounce 0 ms
+```
+
+`inglorious.exe --tray` starts hidden in the tray, and `inglorious.exe --autostart on|off` sets the startup entry.
+
+## Build from source
+
+Requires [Rust](https://rustup.rs) with the MSVC toolchain (Visual Studio Build Tools).
+
+```
+git clone https://github.com/jerkin-it/Inglorious
+cd Inglorious
+cargo build --release
+```
+
+The binaries end up in `target/release/`.
+
+## How it works
+
+No kernel driver is involved. The mouse's settings are changed with ordinary HID
+*feature reports* to its vendor-specific interface, which any user-mode program can
+send. The protocol came from Glorious CORE (an Electron app, so the device logic is
+readable JavaScript) and was confirmed on hardware. Every command is documented in
+[docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+| File | Purpose |
+|---|---|
+| `src/lib.rs` | Protocol library: opens the device, reads and writes every setting |
+| `src/main.rs` | The GUI ([egui](https://github.com/emilk/egui)) |
+| `src/tray.rs` | Tray icon, Start with Windows, single instance |
+| `src/bin/gdpi.rs` | Command-line tool |
+
+## Adding another mouse
+
+If you have another Glorious "Pro Wireless" mouse, the protocol is probably the same
+with a different USB product ID. To help add it:
+
+1. Find your mouse's VID and PID (Device Manager → the mouse → Details → Hardware Ids).
+2. Open an issue with the IDs and the output of `gdpi status` if it happens to work.
+   To try it, add the PID in `src/lib.rs`.
+
+Pull requests are welcome.
+
+## FAQ
+
+**Will this brick my mouse?** It only sends the same configuration commands
+Glorious CORE sends, never firmware updates. Settings are stored on the mouse, so
+anything can be changed back with Inglorious or CORE.
+
+**Do I still need Glorious CORE?** Only for firmware updates.
+
+**RGB?** The D2 Pro has no RGB lighting. Stage colours are kept so they match what
+CORE stores.
+
+## Disclaimer
+
+Inglorious is an independent project. It is not affiliated with, endorsed by, or
+supported by Glorious LLC. "Glorious", "Model D", "Glorious CORE" and related names are
+trademarks of their respective owners. Use at your own risk.
+
+## License
+
+[GNU AGPL-3.0](LICENSE)

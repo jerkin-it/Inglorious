@@ -1,0 +1,99 @@
+# Model D2 Pro Wireless: HID protocol
+
+Notes for anyone who wants to build their own tool, or add support for another
+mouse. The protocol was taken from Glorious CORE's `resources/app.asar` (an Electron app;
+the logic is in plain JavaScript in the class `MouseV2ProDeviceHandler`). Each
+command below was then confirmed on real hardware (mouse and dongle firmware 1.0.8.0).
+
+Glorious CORE uses the same handler for the Model O 2 Pro, Model D/O Pro, the Model D/O Minus
+Wireless, Series One/Two Pro and a few others, so most of this probably applies to
+them too. That isn't verified.
+
+## Device
+
+| | VID | PID | Config interface |
+|---|---|---|---|
+| Wireless dongle | `0x258A` | `0x2034` | usage page `0xFFFF`, usage `0x00` (interface MI_02) |
+| USB cable | `0x258A` | `0x201A` | same |
+
+## Packet format
+
+Every command is a 65-byte **feature report** with report ID `0`. Send it with
+`HidD_SetFeature`, then read the reply with `HidD_GetFeature` on the same report.
+
+```
+request : 00 | 00     | 00 | dest | len | cat | cmd | data...
+reply   : 00 | status | 00 | dest | len | cat | cmd | data...
+```
+
+- `dest`: `02` = the mouse (through the dongle or the cable), `00` = the dongle itself
+- `status`:
+  - `A1` OK
+  - `A0` busy (poll again)
+  - `A2` failed (resend)
+  - `A3` unsupported
+  - `A4` the dongle can't reach the mouse (asleep or switched off)
+- A reply belongs to your request only if `cat` and `cmd` are echoed back. Otherwise it's
+  left over from an earlier command, so poll again.
+
+Below, `P` is the profile number (1–3). Multi-byte values are big-endian.
+
+## Writes
+
+| What | cat | cmd | len | data |
+|---|---|---|---|---|
+| DPI stages | 01 | 01 | n·4+2 | `P n (Xhi Xlo Yhi Ylo)×n`, n ≤ 6 |
+| Active stage | 01 | 02 | 2 | `P stage` (1-based) |
+| Motion sync | 01 | 09 | 2 | `P 0/1` |
+| Polling rate | 01 | 0A | 3 | `P wired wireless`, rate codes: 125=`08` 250=`04` 500=`02` 1000=`01` |
+| Lift-off distance | 01 | 0B | 2 | `P 0/1` (low/high) |
+| Stage colours | 02 | 01 | 19 | `P (R G B)×6` |
+| Switch profile | 00 | 05 | 1 | `P` |
+| Sleep timeout | 00 | 07 | 2 | seconds (u16), `FFFF` = never |
+| Debounce | 00 | 08 | 7 | `P ms 0 0 0 0 0` (advanced mode: `P bp br ap ar lo 0`) |
+| LED effect\* | 02 | 00 | k | `P FF effect 0 speed RGB…` |
+| LED brightness\* | 02 | 02 | 2 | `1/0 (wired/wireless) value` |
+
+\* The lighting commands are in the shared handler, but the D2 Pro has no RGB.
+
+## Reads
+
+Glorious CORE never reads settings back; it only remembers what it last sent.
+These reads were found by probing.
+
+| What | dest | cat | cmd | data → reply |
+|---|---|---|---|---|
+| Firmware | 02 / 00 | 00 | 81 | → `maj min patch rev PIDhi PIDlo` |
+| Battery | 02 | 00 | 83 | → `charging percent` |
+| Current profile | 02 | 00 | 85 | → `P` |
+| Sleep timeout | 02 | 00 | 87 | → `secs_hi secs_lo` |
+| Debounce | 02 | 00 | 88 | `P` → `P b0..b5` |
+| Polling rate | 02 | 01 | 80 | `P` → `P rate_code` |
+| DPI stages | 02 | 01 | 81 | `P` → `P n (X Y)×n` |
+| Active stage | 02 | 01 | 82 | `P` → `P stage` |
+| Motion sync | 02 | 01 | 89 | `P` → `P 0/1` |
+| Lift-off distance | 02 | 01 | 8B | `P` → `P 0/1` |
+| Stage colours | 02 | 02 | 81 | `P` → `P (RGB)×6` |
+
+`01 8A`, the read that would mirror the polling-rate write `0A`, returns `A3` (unsupported).
+
+## Quirks
+
+- Glorious CORE's "1.0 mm" and "2.0 mm" lift-off options both send `1`, so it's
+  not known which physical distance each firmware value maps to.
+- DPI doesn't have to be a multiple of 50 (the firmware accepted 810), even though
+  CORE's slider steps in 50s.
+- The sleep timeout is sent in seconds. CORE converts minutes × 60.
+
+## Trying it yourself
+
+`gdpi raw <dest> <cat> <cmd> <len> [bytes…]` sends any packet and prints the reply
+data. Set `INGLORIOUS_DEBUG=1` to print every packet in both directions:
+
+```
+> set INGLORIOUS_DEBUG=1
+> gdpi raw 02 00 83 02
+>> 00 00 00 02 02 00 83 00
+<< 00 a1 00 02 02 00 83 00 61 00
+00 61          <- not charging, 97 %
+```
