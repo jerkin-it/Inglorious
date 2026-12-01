@@ -200,6 +200,9 @@ struct App {
     /// Current (animated) highlight colour = active stage colour of the viewed profile.
     accent: Color32,
     styled_accent: Color32,
+    /// Last seen scroll position and when it last changed (to flash the scroll bar).
+    scroll_offset: f32,
+    last_scroll: Option<Instant>,
     // tray / window lifecycle
     tray: Option<tray::Tray>,
     tray_rx: Receiver<TrayMsg>,
@@ -247,6 +250,22 @@ impl App {
             status: None,
             accent: ACCENT,
             styled_accent: ACCENT,
+            scroll_offset: 0.0,
+            last_scroll: None,
+        }
+    }
+
+    /// Scroll bar opacity while the pointer is merely over the window: 10% for a moment
+    /// after scrolling, then a short fade-out to hidden.
+    fn scroll_bar_opacity(&self) -> f32 {
+        const PEAK: f32 = 0.10;
+        const HOLD: f32 = 0.8;
+        const FADE: f32 = 0.4;
+        let Some(t) = self.last_scroll.map(|at| at.elapsed().as_secs_f32()) else { return 0.0 };
+        if t < HOLD {
+            PEAK
+        } else {
+            PEAK * (1.0 - (t - HOLD) / FADE).max(0.0)
         }
     }
 
@@ -452,23 +471,38 @@ impl eframe::App for App {
 
         self.header(ui);
         self.footer(ui);
+        // No side margin on the panel itself, so the scroll bar sits at the window's right
+        // edge; the margin goes inside the scrolled content instead.
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(20, 16)))
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin { left: 0, right: 0, top: 16, bottom: 0 }))
             .show(ui, |ui| {
                 if self.snap.is_none() {
-                    self.empty_state(ui);
+                    egui::Frame::new().inner_margin(Margin::symmetric(20, 0)).show(ui, |ui| self.empty_state(ui));
                     return;
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    self.profile_bar(ui);
-                    ui.add_space(14.0);
-                    self.stages_card(ui);
-                    ui.add_space(14.0);
-                    self.performance_card(ui);
-                    ui.add_space(14.0);
-                    self.device_card(ui);
-                    ui.add_space(8.0);
+                // Show the bar faintly for a moment after scrolling (wheel, drag or keys).
+                let opacity = self.scroll_bar_opacity();
+                if opacity > 0.0 {
+                    let sc = &mut ui.spacing_mut().scroll;
+                    sc.active_handle_opacity = opacity;
+                    sc.active_background_opacity = opacity;
+                    ui.ctx().request_repaint(); // keep animating the fade-out
+                }
+                let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(Margin { left: 20, right: 20, top: 0, bottom: 16 }).show(ui, |ui| {
+                        self.profile_bar(ui);
+                        ui.add_space(14.0);
+                        self.stages_card(ui);
+                        ui.add_space(14.0);
+                        self.performance_card(ui);
+                        ui.add_space(14.0);
+                        self.device_card(ui);
+                    });
                 });
+                if (out.state.clamped_offset().y - self.scroll_offset).abs() > 0.5 {
+                    self.scroll_offset = out.state.clamped_offset().y;
+                    self.last_scroll = Some(Instant::now());
+                }
             });
     }
 }
@@ -1077,6 +1111,13 @@ fn setup_style(ctx: &egui::Context) {
         s.spacing.item_spacing = vec2(10.0, 8.0);
         s.spacing.button_padding = vec2(12.0, 6.0);
         s.spacing.interact_size.y = 26.0;
+        // Scroll bar: hidden while the pointer is just over the window ("active"), and shown
+        // faintly (10%) only when hovering or dragging the bar itself ("interact").
+        let sc = &mut s.spacing.scroll;
+        sc.active_handle_opacity = 0.0;
+        sc.active_background_opacity = 0.0;
+        sc.interact_handle_opacity = 0.10;
+        sc.interact_background_opacity = 0.10;
     });
 }
 
