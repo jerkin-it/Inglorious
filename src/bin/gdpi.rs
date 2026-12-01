@@ -79,6 +79,14 @@ fn run() -> Result<()> {
     let m = Mouse::open()?;
     let cur = m.current_profile()?;
     let p = profile_opt.unwrap_or(cur);
+    let caps = m.caps();
+    let check_dpi = |v: u16| -> Result<()> {
+        if (caps.dpi_min..=caps.dpi_max).contains(&v) {
+            Ok(())
+        } else {
+            Err(Error::Invalid(format!("DPI must be {}-{} on the {}", caps.dpi_min, caps.dpi_max, m.model.name)))
+        }
+    };
 
     match cmd.as_str() {
         "status" => status(&m)?,
@@ -88,15 +96,15 @@ fn run() -> Result<()> {
         }
         "dpi" => {
             let v: u16 = arg(&args, 1, "DPI value")?;
-            if !(DPI_MIN..=DPI_MAX).contains(&v) {
-                return Err(Error::Invalid(format!("DPI must be {DPI_MIN}-{DPI_MAX}")));
-            }
+            check_dpi(v)?;
             let mut prof = m.read_profile(p)?;
             let i = prof.active;
             prof.stages[i].dpi = v;
             m.set_dpi_stages(p, &prof.stages)?;
             m.set_active_stage(p, i)?;
-            println!("Profile {p}, stage {}: {v} DPI", i + 1);
+            // Show what the mouse actually stored (it may round to its DPI step).
+            let now = m.read_profile(p).map(|x| x.active_dpi()).unwrap_or(v);
+            println!("Profile {p}, stage {}: {now} DPI", i + 1);
         }
         "stages" => {
             let mut rest = args[1..].to_vec();
@@ -107,11 +115,11 @@ fn run() -> Result<()> {
                 .iter()
                 .map(|s| s.parse::<u16>().map_err(|_| Error::Invalid(format!("bad DPI: {s}"))))
                 .collect::<Result<_>>()?;
-            if dpis.is_empty() || dpis.len() > MAX_STAGES {
-                return Err(Error::Invalid(format!("give 1-{MAX_STAGES} DPI values")));
+            if dpis.is_empty() || dpis.len() > caps.max_stages {
+                return Err(Error::Invalid(format!("give 1-{} DPI values", caps.max_stages)));
             }
-            if let Some(bad) = dpis.iter().find(|d| !(DPI_MIN..=DPI_MAX).contains(*d)) {
-                return Err(Error::Invalid(format!("DPI {bad} out of range {DPI_MIN}-{DPI_MAX}")));
+            for &d in &dpis {
+                check_dpi(d)?;
             }
             let old = m.read_profile(p)?;
             let stages: Vec<Stage> = dpis
@@ -130,7 +138,8 @@ fn run() -> Result<()> {
             m.set_dpi_stages(p, &stages)?;
             m.set_stage_colors(p, &stages)?;
             m.set_active_stage(p, idx)?;
-            println!("Profile {p}: {}", fmt_stages(&stages, idx));
+            let now = m.read_profile(p).map(|x| x.stages).unwrap_or(stages);
+            println!("Profile {p}: {}", fmt_stages(&now, idx));
         }
         "stage" => {
             let n: usize = arg(&args, 1, "stage number")?;
@@ -159,7 +168,7 @@ fn run() -> Result<()> {
                 _ => return Err(Error::Invalid("lod must be low or high".into())),
             };
             m.set_lod(p, v)?;
-            println!("Profile {p}: lift-off {}", if v == 0 { "low" } else { "high" });
+            println!("Profile {p}: lift-off {}", caps.lod_labels[v as usize]);
         }
         "motionsync" | "ms" => {
             let on = match args.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
@@ -226,24 +235,34 @@ fn status(m: &Mouse) -> Result<()> {
         Some(d) => format!("mouse {} / dongle {d}", s.fw_mouse),
         None => s.fw_mouse.clone(),
     };
-    println!("Glorious Model D2 Pro  ·  {}  ·  firmware {fw}", s.link);
+    let c = s.caps;
+    println!("Glorious {}  ·  {}  ·  firmware {fw}", s.model, s.link);
     if let Some(b) = s.battery {
         println!("Battery   {}%{}", b.percent, if b.charging { " (charging)" } else { "" });
     }
-    println!("Sleep     {}", fmt_sleep(s.sleep_secs));
+    if c.sleep {
+        println!("Sleep     {}", fmt_sleep(s.sleep_secs));
+    }
     println!();
     for (i, p) in s.profiles.iter().enumerate() {
         let n = i as u8 + 1;
-        let mark = if n == s.current_profile { "*" } else { " " };
+        let mark = if n == s.current_profile && c.profiles > 1 { "*" } else { " " };
         println!("{mark} Profile {n}   DPI {}", fmt_stages(&p.stages, p.active));
-        println!(
-            "              poll {}  ·  lift-off {}  ·  motion sync {}  ·  debounce {} ms",
-            p.polling.map(|h| format!("{h} Hz")).unwrap_or_else(|| "?".into()),
-            if p.lod == 0 { "low" } else { "high" },
-            if p.motion_sync { "on" } else { "off" },
-            p.debounce[0]
-        );
+        let mut extra = vec![format!("poll {}", p.polling.map(|h| format!("{h} Hz")).unwrap_or_else(|| "?".into()))];
+        if c.lod {
+            extra.push(format!("lift-off {}", c.lod_labels[p.lod.min(1) as usize]));
+        }
+        if c.motion_sync {
+            extra.push(format!("motion sync {}", if p.motion_sync { "on" } else { "off" }));
+        }
+        if c.debounce.is_some() {
+            extra.push(format!("debounce {} ms", p.debounce[0]));
+        }
+        println!("              {}", extra.join("  ·  "));
     }
-    println!("\n* = active profile, [ ] = active DPI stage");
+    println!("\n{}[ ] = active DPI stage", if c.profiles > 1 { "* = active profile, " } else { "" });
+    if !c.readback {
+        println!("Note: this mouse can't report its settings; these are what Inglorious last wrote.");
+    }
     Ok(())
 }

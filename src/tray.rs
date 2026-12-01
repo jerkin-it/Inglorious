@@ -15,7 +15,10 @@ pub enum TrayMsg {
 
 pub struct Tray {
     icon: TrayIcon,
+    menu: Menu,
     profiles: Vec<CheckMenuItem>,
+    /// Which profile items are currently in the menu.
+    profile_shown: Vec<bool>,
     autostart: CheckMenuItem,
     tooltip: String,
 }
@@ -42,7 +45,7 @@ impl Tray {
 
         let rgba = icon_rgba(32);
         let icon = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(menu.clone()))
             .with_menu_on_left_click(false)
             .with_tooltip("Inglorious")
             .with_icon(Icon::from_rgba(rgba, 32, 32).ok()?)
@@ -77,13 +80,34 @@ impl Tray {
             ctx.request_repaint();
         })));
 
-        Some(Tray { icon, profiles, autostart, tooltip: String::new() })
+        let profile_shown = vec![true; profiles.len()];
+        Some(Tray { icon, menu, profiles, profile_shown, autostart, tooltip: String::new() })
     }
 
     /// Tick the profile that's active on the mouse (0 = none known).
     pub fn set_profile(&self, current: u8) {
         for (i, p) in self.profiles.iter().enumerate() {
             p.set_checked(i as u8 + 1 == current);
+        }
+    }
+
+    /// Show one menu item per onboard profile (none for single-profile mice).
+    pub fn set_profile_count(&mut self, count: u8) {
+        let n = if count > 1 { count as usize } else { 0 };
+        for i in 0..self.profiles.len() {
+            let want = i < n;
+            if want == self.profile_shown[i] {
+                continue;
+            }
+            // Profile items sit right after "Open" and a separator, and are always contiguous.
+            let ok = if want {
+                self.menu.insert(&self.profiles[i], 2 + i).is_ok()
+            } else {
+                self.menu.remove(&self.profiles[i]).is_ok()
+            };
+            if ok {
+                self.profile_shown[i] = want;
+            }
         }
     }
 

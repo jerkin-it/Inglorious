@@ -1,6 +1,6 @@
 [package]
 name = "inglorious"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Tiny open-source replacement for Glorious CORE: DPI, polling rate and more for the Glorious Model D2 Pro Wireless"
 repository = "https://github.com/jerkin-it/Inglorious"

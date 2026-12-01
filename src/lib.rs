@@ -226,6 +226,22 @@ impl Error {
     pub fn is_disconnect(&self) -> bool {
         matches!(self, Error::NotFound | Error::Hid(_))
     }
+
+    /// The mouse can't be talked to right now (asleep or unplugged). Reads that hit this
+    /// must fail rather than fall back to made-up values.
+    pub fn is_unreachable(&self) -> bool {
+        self.is_disconnect() || matches!(self, Error::MouseAsleep)
+    }
+}
+
+/// For reads that some firmware doesn't support: `Ok(None)` when the command isn't
+/// available, but still an error when the mouse is asleep or gone.
+fn optional<T>(r: Result<T>) -> Result<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.is_unreachable() => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 impl fmt::Display for Error {
@@ -539,7 +555,11 @@ impl Remembered {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(path, s);
+        // Write a temp file and swap it in, so a crash mid-write can't leave a half file.
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, s).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 
@@ -581,7 +601,7 @@ impl Mouse {
     /// Find and open a supported mouse. Prefers a cable when both cable and dongle are present.
     pub fn open() -> Result<Self> {
         let api = HidApi::new().map_err(hid_err)?;
-        let debug = std::env::var_os("INGLORIOUS_DEBUG").is_some();
+        let debug = std::env::var("INGLORIOUS_DEBUG").is_ok_and(|v| !matches!(v.trim(), "" | "0" | "false" | "off"));
 
         let mut cands: Vec<Candidate> = Vec::new();
         for d in api.device_list() {
@@ -646,8 +666,14 @@ impl Mouse {
     fn open_group(api: &HidApi, model: &'static Model, link: Link, group: &[&Candidate], debug: bool) -> Result<Mouse> {
         match model.protocol {
             Protocol::Pro => {
-                let dev = api.open_path(&group[0].path).map_err(hid_err)?;
-                Ok(Mouse::new(Io::Packet(dev), model, link, debug))
+                let mut last = Error::NotFound;
+                for c in group {
+                    match api.open_path(&c.path) {
+                        Ok(dev) => return Ok(Mouse::new(Io::Packet(dev), model, link, debug)),
+                        Err(e) => last = hid_err(e),
+                    }
+                }
+                Err(last)
             }
             Protocol::Wireless => {
                 // The dongle answers firmware queries even while the mouse sleeps.
@@ -875,7 +901,8 @@ impl Mouse {
         Ok(r[2].saturating_mul(2))
     }
 
-    fn sino_profile(&self, raw: &[u8]) -> Profile {
+    /// DPI stages from a raw config (no extra HID traffic).
+    fn sino_stages(&self, raw: &[u8]) -> Vec<Stage> {
         let sensor = raw[SO_SENSOR];
         let xy = raw[SO_RATE] & SINO_XY != 0;
         let disabled = raw[SO_DISABLED];
@@ -891,6 +918,11 @@ impl Mouse {
         if stages.is_empty() {
             stages.push(Stage { dpi: 800, color: DEFAULT_COLORS[0] });
         }
+        stages
+    }
+
+    fn sino_profile(&self, raw: &[u8]) -> Profile {
+        let stages = self.sino_stages(raw);
         let active = ((raw[SO_STAGES] >> 4) as usize).max(1) - 1;
         Profile {
             active: active.min(stages.len() - 1),
@@ -1032,15 +1064,19 @@ impl Mouse {
         let r = self.mouse(1, 0x81, 2 + 4 * max as u8, &[p])?;
         Self::need(&r, 2)?;
         let count = (r[1] as usize).clamp(1, max);
-        let mut stages = Vec::with_capacity(count);
-        for i in 0..count {
-            let o = 2 + i * 4;
-            let dpi = if r.len() >= o + 2 { u16::from_be_bytes([r[o], r[o + 1]]) } else { 800 };
-            stages.push(Stage { dpi, color: DEFAULT_COLORS[i] });
-        }
+        let mut stages: Vec<Stage> = DEFAULT_COLORS
+            .iter()
+            .take(count)
+            .enumerate()
+            .map(|(i, &color)| {
+                let o = 2 + i * 4;
+                let dpi = if r.len() >= o + 2 { u16::from_be_bytes([r[o], r[o + 1]]) } else { 800 };
+                Stage { dpi, color }
+            })
+            .collect();
 
         // Stage colours: [p, (r,g,b) * 6]
-        if let Ok(c) = self.mouse(2, 0x81, 1 + 3 * MAX_STAGES as u8, &[p]) {
+        if let Some(c) = optional(self.mouse(2, 0x81, 1 + 3 * MAX_STAGES as u8, &[p]))? {
             for (i, s) in stages.iter_mut().enumerate() {
                 let o = 1 + i * 3;
                 if c.len() >= o + 3 {
@@ -1053,11 +1089,13 @@ impl Mouse {
         Self::need(&a, 2)?;
         let active = (a[1].max(1) as usize - 1).min(count - 1);
 
-        let lod = self.mouse(1, 0x8B, 2, &[p]).ok().and_then(|v| v.get(1).copied()).unwrap_or(1);
-        let motion_sync = self.mouse(1, 0x89, 2, &[p]).ok().and_then(|v| v.get(1).copied()).unwrap_or(0) == 1;
-        let polling = self.mouse(1, 0x80, 1, &[p]).ok().and_then(|v| v.get(1).copied()).and_then(hid_to_poll);
+        // Optional reads: missing on some firmware, but a sleeping mouse is still an error.
+        let byte1 = |v: Option<Vec<u8>>| v.and_then(|v| v.get(1).copied());
+        let lod = byte1(optional(self.mouse(1, 0x8B, 2, &[p]))?).unwrap_or(1);
+        let motion_sync = byte1(optional(self.mouse(1, 0x89, 2, &[p]))?) == Some(1);
+        let polling = byte1(optional(self.mouse(1, 0x80, 1, &[p]))?).and_then(hid_to_poll);
         let mut debounce = [0u8; 6];
-        if let Ok(d) = self.mouse(0, 0x88, 7, &[p]) {
+        if let Some(d) = optional(self.mouse(0, 0x88, 7, &[p]))? {
             for (i, b) in debounce.iter_mut().enumerate() {
                 *b = d.get(1 + i).copied().unwrap_or(0);
             }
@@ -1078,7 +1116,19 @@ impl Mouse {
         for p in 1..=self.caps().profiles {
             profiles.push(self.read_profile(p)?);
         }
-        let caps = self.caps();
+        let mut caps = self.caps();
+        // If the sleep timeout can't be read, hide the setting rather than invent a value.
+        let sleep_secs = if caps.sleep {
+            match optional(self.sleep_secs())? {
+                Some(v) => v,
+                None => {
+                    caps.sleep = false;
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Ok(Snapshot {
             model: self.model.name,
             caps,
@@ -1087,7 +1137,7 @@ impl Mouse {
             fw_dongle,
             current_profile,
             profiles,
-            sleep_secs: if caps.sleep { self.sleep_secs().unwrap_or(Some(420)) } else { None },
+            sleep_secs,
             battery: self.battery().ok(),
         })
     }
@@ -1098,11 +1148,17 @@ impl Mouse {
         self.check_profile(p)?;
         self.check_stages(stages)?;
         let caps = self.caps();
-        let dpis: Vec<u16> = stages.iter().map(|s| s.dpi.clamp(caps.dpi_min, caps.dpi_max)).collect();
+        // Round to the sensor's step (e.g. 50 on the Model O Wireless) so what we send and
+        // remember is what the mouse will actually use.
+        let step = caps.dpi_step.max(1) as u32;
+        let dpis: Vec<u16> = stages
+            .iter()
+            .map(|s| (((s.dpi as u32 + step / 2) / step * step) as u16).clamp(caps.dpi_min, caps.dpi_max))
+            .collect();
         match self.model.protocol {
             Protocol::Sinowealth => self.sino_edit(|raw| {
                 let active = ((raw[SO_STAGES] >> 4) as usize).max(1) - 1;
-                let mut st = self.sino_profile(raw).stages;
+                let mut st = self.sino_stages(raw);
                 st.resize(stages.len(), Stage { dpi: 800, color: [255, 255, 255] });
                 for (s, d) in st.iter_mut().zip(&dpis) {
                     s.dpi = *d;

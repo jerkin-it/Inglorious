@@ -45,7 +45,7 @@ Below, `P` is the profile number (1–3). Multi-byte values are big-endian.
 | DPI stages | 01 | 01 | n·4+2 | `P n (Xhi Xlo Yhi Ylo)×n`, n ≤ 6 |
 | Active stage | 01 | 02 | 2 | `P stage` (1-based) |
 | Motion sync | 01 | 09 | 2 | `P 0/1` |
-| Polling rate | 01 | 0A | 3 | `P wired wireless`, rate codes: 125=`08` 250=`04` 500=`02` 1000=`01` |
+| Polling rate | 01 | 0A | 3 | `P wired wireless`, rate codes: 125=`08` 250=`04` 500=`02` 1000=`01` (Glorious CORE also defines 2000=`20` 4000=`40` 8000=`80` for 4K/8K models) |
 | Lift-off distance | 01 | 0B | 2 | `P 0/1` (low/high) |
 | Stage colours | 02 | 01 | 19 | `P (R G B)×6` |
 | Switch profile | 00 | 05 | 1 | `P` |

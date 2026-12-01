@@ -41,7 +41,11 @@ enum Cmd {
 
 enum Msg {
     Snapshot(Box<Snapshot>),
-    Profile { number: u8, profile: Profile, current: u8 },
+    /// `saved`: this profile was just written, so replace any edits with what the mouse reports.
+    /// Otherwise unsaved edits to it are kept.
+    Profile { number: u8, profile: Profile, current: u8, saved: bool },
+    /// Connected, but the first read failed (usually the mouse is asleep). Retrying.
+    Waiting(String),
     Sleep(Option<u16>),
     Battery(Battery),
     Busy(bool),
@@ -57,12 +61,14 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Msg>, ctx: egui::Context) {
     };
     let mut mouse: Option<Mouse> = None;
     let mut next: Option<Cmd> = Some(Cmd::Refresh);
+    // Whether the UI has a full snapshot. Until it does, idle ticks retry the read.
+    let mut loaded = false;
 
     loop {
         let cmd = match next.take() {
             Some(c) => Some(c),
             None => {
-                let wait = if mouse.is_some() { Duration::from_secs(30) } else { Duration::from_secs(3) };
+                let wait = if mouse.is_some() && loaded { Duration::from_secs(30) } else { Duration::from_secs(3) };
                 match rx.recv_timeout(wait) {
                     Ok(c) => Some(c),
                     Err(RecvTimeoutError::Timeout) => None,
@@ -83,55 +89,91 @@ fn worker(rx: Receiver<Cmd>, tx: Sender<Msg>, ctx: egui::Context) {
                     continue;
                 }
             }
+        } else if cmd.is_none() && !loaded {
+            Some(Cmd::Refresh) // still waiting for the first full read
         } else {
             cmd
         };
         let m = mouse.as_ref().unwrap();
 
         let quiet = cmd.is_none();
-        if !quiet {
+        let first_read = !loaded && matches!(cmd, Some(Cmd::Refresh));
+        if !quiet && !first_read {
             send(Msg::Busy(true));
         }
         let result: Result<()> = (|| {
             match cmd {
                 None => send(Msg::Battery(m.battery()?)),
-                Some(Cmd::Refresh) => send(Msg::Snapshot(Box::new(m.snapshot()?))),
+                Some(Cmd::Refresh) => {
+                    send(Msg::Snapshot(Box::new(m.snapshot()?)));
+                    loaded = true;
+                }
                 Some(Cmd::Apply { changes, sleep }) => {
+                    let global = m.caps().global_performance;
+                    // Apply profile by profile. If one fails, still re-read the ones that were
+                    // written so the UI matches the mouse, then report the error.
+                    let mut written = Vec::new();
+                    let mut failure = None;
                     for (p, old, new) in &changes {
-                        m.apply_profile(*p, old, new)?;
+                        match m.apply_profile(*p, old, new) {
+                            Ok(()) => written.push(*p),
+                            Err(e) => {
+                                failure = Some(e);
+                                break;
+                            }
+                        }
                     }
-                    if let Some(s) = sleep {
-                        m.set_sleep(s)?;
-                        send(Msg::Sleep(m.sleep_secs()?));
+                    if failure.is_none() {
+                        if let Some(s) = sleep {
+                            match m.set_sleep(s).and_then(|_| m.sleep_secs()) {
+                                Ok(v) => send(Msg::Sleep(v)),
+                                Err(e) => failure = Some(e),
+                            }
+                        }
+                    }
+                    if failure.as_ref().is_some_and(|e| e.is_unreachable()) {
+                        return Err(failure.unwrap());
                     }
                     let current = m.current_profile()?;
-                    for (p, _, _) in &changes {
-                        send(Msg::Profile { number: *p, profile: m.read_profile(*p)?, current });
+                    for p in &written {
+                        send(Msg::Profile { number: *p, profile: m.read_profile(*p)?, current, saved: true });
                     }
-                    send(Msg::Ok("Saved to mouse".into()));
+                    // Polling rate / lift-off apply to every profile on some mice.
+                    if global && !written.is_empty() {
+                        for p in (1..=m.caps().profiles).filter(|p| !written.contains(p)) {
+                            send(Msg::Profile { number: p, profile: m.read_profile(p)?, current, saved: false });
+                        }
+                    }
+                    match failure {
+                        Some(e) => return Err(e),
+                        None => send(Msg::Ok("Saved to mouse".into())),
+                    }
                 }
                 Some(Cmd::SwitchProfile(p)) => {
                     m.set_profile(p)?;
                     let current = m.current_profile()?;
-                    send(Msg::Profile { number: p, profile: m.read_profile(p)?, current });
+                    send(Msg::Profile { number: p, profile: m.read_profile(p)?, current, saved: false });
                     send(Msg::Ok(format!("Switched to profile {p}")));
                 }
                 Some(Cmd::QuickStage { profile, index }) => {
                     m.set_active_stage(profile, index)?;
                     let current = m.current_profile()?;
-                    send(Msg::Profile { number: profile, profile: m.read_profile(profile)?, current });
+                    send(Msg::Profile { number: profile, profile: m.read_profile(profile)?, current, saved: false });
                 }
             }
             Ok(())
         })();
-        if !quiet {
+        if !quiet && !first_read {
             send(Msg::Busy(false));
         }
 
         if let Err(e) = result {
             if e.is_disconnect() {
                 mouse = None;
+                loaded = false;
                 send(Msg::Disconnected(e.to_string()));
+            } else if first_read {
+                send(Msg::Waiting(e.to_string()));
             } else if !quiet {
                 send(Msg::Error(e.to_string()));
             }
@@ -152,6 +194,8 @@ struct App {
     view: u8,
     busy: bool,
     disconnected: Option<String>,
+    /// Connected but the first read failed (mouse asleep); the worker keeps retrying.
+    waiting: Option<String>,
     status: Option<(String, Color32, Instant)>,
     /// Current (animated) highlight colour = active stage colour of the viewed profile.
     accent: Color32,
@@ -199,6 +243,7 @@ impl App {
             view: 1,
             busy: true,
             disconnected: None,
+            waiting: None,
             status: None,
             accent: ACCENT,
             styled_accent: ACCENT,
@@ -234,16 +279,28 @@ impl App {
                 if first {
                     self.view = s.current_profile;
                 }
+                self.view = self.view.clamp(1, (s.profiles.len() as u8).max(1));
                 self.snap = Some(*s);
                 self.disconnected = None;
+                self.waiting = None;
+                self.busy = false;
             }
-            Msg::Profile { number, profile, current } => {
+            Msg::Profile { number, profile, current, saved } => {
                 if let Some(s) = &mut self.snap {
-                    let i = number as usize - 1;
+                    let Some(i) = (number as usize).checked_sub(1).filter(|&i| i < s.profiles.len()) else { return };
+                    // Don't throw away unsaved edits because the mouse was changed from elsewhere.
+                    let had_edits = self.edits.get(i) != Some(&s.profiles[i]);
                     s.profiles[i] = profile.clone();
                     s.current_profile = current;
-                    self.edits[i] = profile;
+                    if saved || !had_edits {
+                        self.edits[i] = profile;
+                    }
                 }
+            }
+            Msg::Waiting(t) => {
+                self.waiting = Some(t);
+                self.disconnected = None;
+                self.busy = false;
             }
             Msg::Sleep(v) => {
                 if let Some(s) = &mut self.snap {
@@ -262,6 +319,7 @@ impl App {
             Msg::Disconnected(t) => {
                 self.snap = None;
                 self.busy = false;
+                self.waiting = None;
                 self.disconnected = Some(t);
             }
         }
@@ -341,9 +399,9 @@ impl App {
         let Some(t) = &mut self.tray else { return };
         let text = match &self.snap {
             Some(s) => {
-                let p = &s.profiles[s.current_profile as usize - 1];
+                let dpi = s.profiles.get((s.current_profile as usize).saturating_sub(1)).map(|p| p.active_dpi()).unwrap_or(0);
                 let bat = s.battery.map(|b| format!("  ·  {}%", b.percent)).unwrap_or_default();
-                format!("{}  ·  {} DPI\nProfile {}{bat}", s.model, p.active_dpi(), s.current_profile)
+                format!("{}  ·  {dpi} DPI\nProfile {}{bat}", s.model, s.current_profile)
             }
             None => match &self.disconnected {
                 Some(_) => "Inglorious  ·  mouse not found".into(),
@@ -351,6 +409,9 @@ impl App {
             },
         };
         t.set_tooltip(text);
+        if let Some(s) = &self.snap {
+            t.set_profile_count(s.caps.profiles);
+        }
         t.set_profile(self.snap.as_ref().map(|s| s.current_profile).unwrap_or(0));
     }
 }
@@ -473,9 +534,11 @@ impl App {
                         ui.add(egui::Spinner::new().size(16.0).color(self.accent));
                         ui.label(RichText::new("Talking to mouse…").color(MUTED));
                     } else if let Some((t, c, at)) = &self.status {
-                        if at.elapsed() < Duration::from_secs(5) {
+                        let shown_for = Duration::from_secs(5);
+                        if at.elapsed() < shown_for {
                             ui.label(RichText::new(t).color(*c));
-                            ctx.request_repaint_after(Duration::from_millis(500));
+                            // one repaint when the message should disappear
+                            ctx.request_repaint_after(shown_for.saturating_sub(at.elapsed()));
                         } else if dirty {
                             ui.label(RichText::new("Unsaved changes").color(WARN));
                         }
@@ -497,7 +560,12 @@ impl App {
                             self.revert();
                         }
                         let reload = egui::Button::new("Reload").corner_radius(8).min_size(vec2(80.0, 32.0));
-                        if ui.add_enabled(!self.busy && self.snap.is_some(), reload).on_hover_text("Read settings back from the mouse").clicked() {
+                        let reload_tip = if self.snap.as_ref().is_some_and(|s| !s.caps.readback) {
+                            "Show the settings again. This mouse can't report its settings, so these are what Inglorious last wrote."
+                        } else {
+                            "Read settings back from the mouse"
+                        };
+                        if ui.add_enabled(!self.busy && self.snap.is_some(), reload).on_hover_text(reload_tip).clicked() {
                             let _ = self.tx.send(Cmd::Refresh);
                         }
                     });
@@ -515,6 +583,17 @@ impl App {
                 ui.add_space(14.0);
                 ui.add(egui::Spinner::new().size(18.0).color(MUTED));
                 ui.label(RichText::new("Searching…").size(12.0).color(MUTED));
+            } else if let Some(err) = &self.waiting {
+                ui.label(RichText::new("Waiting for the mouse").size(22.0).strong().color(TEXT));
+                ui.add_space(6.0);
+                ui.label(RichText::new(err).color(MUTED));
+                ui.add_space(14.0);
+                let b = egui::Button::new("Retry now").corner_radius(8).min_size(vec2(110.0, 32.0));
+                if ui.add(b).clicked() {
+                    let _ = self.tx.send(Cmd::Refresh);
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("Retrying automatically every few seconds…").size(12.0).color(MUTED));
             } else {
                 ui.add(egui::Spinner::new().size(28.0).color(ACCENT));
                 ui.add_space(10.0);
@@ -592,7 +671,8 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     let b = egui::Button::new("+ Add stage").corner_radius(8).min_size(vec2(0.0, 30.0));
                     let r = ui.add_enabled(prof.stages.len() < caps.max_stages, b);
-                    if tip(r, ("Add stage", "Add another DPI step (up to 6). The DPI button on the mouse cycles through them in order.")).clicked() {
+                    let t = format!("Add another DPI step (up to {}). The DPI button on the mouse cycles through them in order.", caps.max_stages);
+                    if tip(r, ("Add stage", t.as_str())).clicked() {
                         let last = prof.stages.last().map(|s| s.dpi).unwrap_or(800);
                         let n = prof.stages.len();
                         prof.stages.push(Stage { dpi: (last.saturating_mul(2)).min(caps.dpi_max), color: DEFAULT_COLORS[n] });
@@ -636,9 +716,9 @@ impl App {
                                 .logarithmic(true)
                                 .show_value(false)
                                 .trailing_fill(true);
-                            let t = ("Stage DPI", "Drag to set this stage's sensitivity (snaps to 50). For an exact number, type it in the box.");
-                            if tip(ui.add(slider), t).changed() {
-                                let step = caps.dpi_step.max(50);
+                            let step = caps.dpi_step.max(50);
+                            let t = format!("Drag to set this stage's sensitivity (snaps to {step}). For an exact number, type it in the box.");
+                            if tip(ui.add(slider), ("Stage DPI", t.as_str())).changed() {
                                 st.dpi = ((tmp + step / 2) / step * step).clamp(caps.dpi_min, caps.dpi_max);
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -650,6 +730,14 @@ impl App {
                                     egui::color_picker::color_edit_button_srgb(ui, &mut st.color),
                                     ("Stage colour", "Colour tag for this stage. The app's highlight takes on the active stage's colour."),
                                 );
+                                let t = if caps.dpi_step > 1 {
+                                    format!(
+                                        "Drag left/right or double-click to type a value from {} to {}. This mouse uses steps of {}, so other values are rounded when saved.",
+                                        caps.dpi_min, caps.dpi_max, caps.dpi_step
+                                    )
+                                } else {
+                                    format!("Drag left/right or double-click to type any value from {} to {}.", caps.dpi_min, caps.dpi_max)
+                                };
                                 tip(
                                     ui.add(
                                         egui::DragValue::new(&mut st.dpi)
@@ -657,7 +745,7 @@ impl App {
                                             .speed(10.0)
                                             .suffix(" dpi"),
                                     ),
-                                    ("Exact DPI", "Drag left/right or double-click to type any value from 100 to 26000."),
+                                    ("Exact DPI", t.as_str()),
                                 );
                             });
                         });
@@ -703,33 +791,47 @@ impl App {
         card(ui, |ui| {
             ui.label(RichText::new("PERFORMANCE").size(12.0).strong().color(MUTED));
             ui.add_space(8.0);
+            // On some mice polling rate and lift-off are one setting for the whole mouse.
+            let global_note = if caps.global_performance { " On this mouse it applies to all profiles." } else { "" };
+            let poll_tip = format!("{}{global_note}", TIP_POLL.1);
+            let lod_tip = format!("{}{global_note}", TIP_LOD.1);
             egui::Grid::new("perf").num_columns(2).spacing(vec2(24.0, 14.0)).show(ui, |ui| {
-                tip(ui.label("Polling rate"), TIP_POLL);
+                let t = (TIP_POLL.0, poll_tip.as_str());
+                tip(ui.label("Polling rate"), t);
                 let mut hz = prof.polling.unwrap_or(1000);
                 let opts: Vec<(u16, String)> = caps.poll_rates.iter().map(|&h| (h, format!("{h} Hz"))).collect();
-                if segmented(ui, &mut hz, &opts, 76.0, accent, TIP_POLL) {
+                if segmented(ui, &mut hz, &opts, 76.0, accent, t) {
                     prof.polling = Some(hz);
                 }
                 ui.end_row();
 
-                tip(ui.label("Lift-off distance"), TIP_LOD);
-                segmented(ui, &mut prof.lod, &[(0, "Low".into()), (1, "High".into())], 76.0, accent, TIP_LOD);
-                ui.end_row();
+                if caps.lod {
+                    let t = (TIP_LOD.0, lod_tip.as_str());
+                    tip(ui.label("Lift-off distance"), t);
+                    let opts = [(0, caps.lod_labels[0].to_string()), (1, caps.lod_labels[1].to_string())];
+                    segmented(ui, &mut prof.lod, &opts, 76.0, accent, t);
+                    ui.end_row();
+                }
 
-                tip(ui.label("Motion sync"), TIP_MSYNC);
-                tip(toggle(ui, &mut prof.motion_sync, accent), TIP_MSYNC);
-                ui.end_row();
+                if caps.motion_sync {
+                    tip(ui.label("Motion sync"), TIP_MSYNC);
+                    tip(toggle(ui, &mut prof.motion_sync, accent), TIP_MSYNC);
+                    ui.end_row();
+                }
 
-                tip(ui.label("Click debounce"), TIP_DEBOUNCE);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().slider_width = 220.0;
-                    let mut tmp = prof.debounce[0].min(16);
-                    let r = ui.add(egui::Slider::new(&mut tmp, 0..=16).suffix(" ms").trailing_fill(true));
-                    if tip(r, TIP_DEBOUNCE).changed() {
-                        prof.debounce[0] = tmp / 2 * 2;
-                    }
-                });
-                ui.end_row();
+                if let Some((lo, hi, step)) = caps.debounce {
+                    tip(ui.label("Click debounce"), TIP_DEBOUNCE);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().slider_width = 220.0;
+                        let mut tmp = prof.debounce[0].clamp(lo, hi);
+                        let r = ui.add(egui::Slider::new(&mut tmp, lo..=hi).suffix(" ms").trailing_fill(true));
+                        if tip(r, TIP_DEBOUNCE).changed() {
+                            let step = step.max(1);
+                            prof.debounce[0] = (lo + (tmp - lo) / step * step).clamp(lo, hi);
+                        }
+                    });
+                    ui.end_row();
+                }
             });
         });
     }
@@ -740,27 +842,30 @@ impl App {
             Some(d) => format!("Mouse {}  ·  Dongle {}", snap.fw_mouse, d),
             None => format!("Mouse {}", snap.fw_mouse),
         };
+        let caps = snap.caps;
         card(ui, |ui| {
             ui.label(RichText::new("DEVICE").size(12.0).strong().color(MUTED));
             ui.add_space(8.0);
             egui::Grid::new("dev").num_columns(2).spacing(vec2(24.0, 14.0)).show(ui, |ui| {
-                tip(ui.label("Sleep after"), TIP_SLEEP);
-                ui.horizontal(|ui| {
-                    let mut never = self.sleep_edit.is_none();
-                    let mut mins = self.sleep_edit.map(|s| (s / 60).clamp(1, 30)).unwrap_or(10);
-                    let mut changed = false;
-                    ui.add_enabled_ui(!never, |ui| {
-                        ui.spacing_mut().slider_width = 180.0;
-                        let r = ui.add(egui::Slider::new(&mut mins, 1..=30).suffix(" min").trailing_fill(true));
-                        changed |= tip(r, TIP_SLEEP).changed();
+                if caps.sleep {
+                    tip(ui.label("Sleep after"), TIP_SLEEP);
+                    ui.horizontal(|ui| {
+                        let mut never = self.sleep_edit.is_none();
+                        let mut mins = self.sleep_edit.map(|s| (s / 60).clamp(1, 60)).unwrap_or(10);
+                        let mut changed = false;
+                        ui.add_enabled_ui(!never, |ui| {
+                            ui.spacing_mut().slider_width = 180.0;
+                            let r = ui.add(egui::Slider::new(&mut mins, 1..=60).suffix(" min").trailing_fill(true));
+                            changed |= tip(r, TIP_SLEEP).changed();
+                        });
+                        let r = ui.checkbox(&mut never, "Never");
+                        changed |= tip(r, ("Never sleep", "Keeps the mouse awake at all times. Instant response, but the battery drains noticeably faster.")).changed();
+                        if changed {
+                            self.sleep_edit = if never { None } else { Some(mins * 60) };
+                        }
                     });
-                    let r = ui.checkbox(&mut never, "Never");
-                    changed |= tip(r, ("Never sleep", "Keeps the mouse awake at all times. Instant response, but the battery drains noticeably faster.")).changed();
-                    if changed {
-                        self.sleep_edit = if never { None } else { Some(mins * 60) };
-                    }
-                });
-                ui.end_row();
+                    ui.end_row();
+                }
 
                 let t = (
                     "Start with Windows",
@@ -778,6 +883,17 @@ impl App {
                 tip(ui.label(RichText::new(fw).color(MUTED)), t);
                 ui.end_row();
             });
+            if !caps.readback {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(
+                        "This mouse can't report its settings, so the values shown are what Inglorious last wrote. \
+                         Changes made in other software won't appear here.",
+                    )
+                    .size(12.0)
+                    .color(WARN),
+                );
+            }
         });
     }
 }
@@ -969,8 +1085,15 @@ fn main() -> eframe::Result<()> {
 
     // `inglorious --autostart on|off` changes the startup entry and exits.
     if let Some(i) = args.iter().position(|a| a == "--autostart") {
-        let on = args.get(i + 1).map(String::as_str) != Some("off");
-        let _ = tray::set_autostart(on);
+        // This is a GUI exe with no console, so report problems via the exit code.
+        let on = match args.get(i + 1).map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => std::process::exit(2), // missing or misspelled value: change nothing
+        };
+        if tray::set_autostart(on).is_err() {
+            std::process::exit(1);
+        }
         return Ok(());
     }
     let start_hidden = args.iter().any(|a| a == "--tray" || a == "--minimized");
