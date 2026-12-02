@@ -153,7 +153,7 @@ pub static MODELS: &[Model] = &[
         name: "Model O Classic Wireless",
         vid: 0x3794,
         pid_wired: 0xA100,
-        pid_dongle: None,
+        pid_dongle: Some(0xA101),
         protocol: Protocol::Wireless,
         caps: WIRELESS_CAPS,
     },
@@ -973,6 +973,15 @@ impl Mouse {
 
     fn fw_version(&self, dest: u8) -> Result<String> {
         let r = self.transact(dest, 0, 0x81, 3, &[])?;
+        if r.len() >= 4 && r[..4].iter().any(|&b| b != 0) {
+            return Ok(format!("{}.{}.{}.{}", r[0], r[1], r[2], r[3]));
+        }
+        if r.len() == 3 && r.iter().any(|&b| b != 0) {
+            return Ok(format!("{}.{}.{}", r[0], r[1], r[2]));
+        }
+        if r.len() >= 3 && self.model.protocol == Protocol::Wireless {
+            return Ok("?".into());
+        }
         Self::need(&r, 4)?;
         Ok(format!("{}.{}.{}.{}", r[0], r[1], r[2], r[3]))
     }

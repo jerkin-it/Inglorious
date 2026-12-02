@@ -37,7 +37,7 @@ and opens instantly.
 |---|---|
 | Model D2 Pro Wireless (1K), dongle and cable | ✅ Tested |
 | Model O Wireless (VID `258a`, PID `2022` dongle / `2011` cable) | 🧪 Added, hardware testing welcome (thanks [@sartorisjohn](https://github.com/sartorisjohn)) |
-| Model O Classic Wireless, wired USB-C (VID `3794`, PID `a100`) | 🧪 Added, hardware testing welcome (thanks [@rodncrr](https://github.com/rodncrr)) |
+| Model O Classic Wireless (VID `3794`, PID `a101` dongle / `a100` cable) | ✅ USB-C tested, dongle added (thanks [@rodncrr](https://github.com/rodncrr)) |
 | Model D, wired (VID `258a`, PID `0033`) | 🧪 Added, untested on hardware |
 | Model O / O-, wired (VID `258a`, PID `0036`) | 🧪 Added, untested on hardware |
 | Model O 2 Pro, Series One/Two Pro and other "Pro Wireless" mice | ❓ Probably the same protocol, but not supported yet ([help wanted](#adding-another-mouse)) |
