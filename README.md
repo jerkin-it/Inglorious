@@ -140,8 +140,7 @@ anything can be changed back with Inglorious or CORE.
 
 **Do I still need Glorious CORE?** Only for firmware updates.
 
-**RGB?** The D2 Pro has no RGB lighting. Stage colours are kept so they match what
-CORE stores.
+**RGB?** The D2 Pro has no RGB lighting so I haven't been able to test on my end. Stage colours are set to match and they pull from what CORE stores.
 
 ## Related projects
 
