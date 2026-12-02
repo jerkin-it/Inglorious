@@ -1,6 +1,6 @@
 # Inglorious
 
-**A tiny, open-source replacement for Glorious CORE, for the Glorious Mice on Windows.**
+**A tiny, open-source replacement for Glorious CORE, for Glorious Mice on Windows.**
 
 Change DPI, polling rate, lift-off distance, motion sync and debounce from a clean
 5 MB app that sits in your system tray. No account, no 500 MB Electron app, no
@@ -139,6 +139,10 @@ anything can be changed back with Inglorious or CORE.
 
 **RGB?** The D2 Pro has no RGB lighting. Stage colours are kept so they match what
 CORE stores.
+
+## Related projects
+
+**Looking for a Glorious CORE alternative for keyboards?** Check out [**INGLORIOUS Advanced**](https://github.com/LatroX-dev/INGLORIOUS-Advanced): an open-source replacement for wired Glorious keyboards built on custom QMK firmware, with per-key lighting, 4 layers, macros, custom knob controls, and everything running onboard with the app closed.
 
 ## Disclaimer
 
