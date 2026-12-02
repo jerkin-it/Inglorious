@@ -147,22 +147,15 @@ pub static MODELS: &[Model] = &[
         pid_wired: 0x2011,
         pid_dongle: Some(0x2022),
         protocol: Protocol::Wireless,
-        caps: Caps {
-            profiles: 3,
-            max_stages: 4,
-            dpi_min: 100,
-            dpi_max: 19000,
-            dpi_step: 50,
-            poll_rates: &POLL_RATES,
-            global_performance: true,
-            lod: true,
-            lod_labels: ["1 mm", "2 mm"],
-            motion_sync: false,
-            debounce: Some((0, 16, 2)),
-            sleep: true,
-            battery: true,
-            readback: true, // probed when opened
-        },
+        caps: WIRELESS_CAPS,
+    },
+    Model {
+        name: "Model O Classic Wireless",
+        vid: 0x3794,
+        pid_wired: 0xA100,
+        pid_dongle: None,
+        protocol: Protocol::Wireless,
+        caps: WIRELESS_CAPS,
     },
     Model {
         name: "Model D",
@@ -181,6 +174,23 @@ pub static MODELS: &[Model] = &[
         caps: SINO_CAPS,
     },
 ];
+
+const WIRELESS_CAPS: Caps = Caps {
+    profiles: 3,
+    max_stages: 4,
+    dpi_min: 100,
+    dpi_max: 19000,
+    dpi_step: 50,
+    poll_rates: &POLL_RATES,
+    global_performance: true,
+    lod: true,
+    lod_labels: ["1 mm", "2 mm"],
+    motion_sync: false,
+    debounce: Some((0, 16, 2)),
+    sleep: true,
+    battery: true,
+    readback: true, // probed when opened
+};
 
 const SINO_CAPS: Caps = Caps {
     profiles: 1,
@@ -620,6 +630,7 @@ impl Mouse {
                 let rank = match model.protocol {
                     Protocol::Pro if d.usage_page() == USAGE_PAGE && d.usage() == USAGE => 0,
                     Protocol::Wireless if d.interface_number() == 2 => if vendor_page { 0 } else { 1 },
+                    Protocol::Wireless if d.interface_number() == 1 && vendor_page => 2,
                     Protocol::Sinowealth if d.interface_number() == 1 => if vendor_page { 0 } else { 1 },
                     _ => continue,
                 };
@@ -679,6 +690,7 @@ impl Mouse {
                 // The dongle answers firmware queries even while the mouse sleeps.
                 let dest = if link == Link::Wireless { DEST_DONGLE } else { DEST_MOUSE };
                 let mut last = Error::NotFound;
+                let mut fallback: Option<Mouse> = None;
                 for c in group {
                     let dev = match api.open_path(&c.path) {
                         Ok(d) => d,
@@ -693,8 +705,18 @@ impl Mouse {
                             *m.remembered.borrow_mut() = Some(Remembered::load(model));
                             return Ok(m);
                         }
+                        Err(e @ (Error::Unsupported | Error::Timeout(_))) => {
+                            if fallback.is_none() {
+                                fallback = Some(m);
+                            }
+                            last = e;
+                        }
                         Err(e) => last = e,
                     }
+                }
+                if let Some(m) = fallback {
+                    *m.remembered.borrow_mut() = Some(Remembered::load(model));
+                    return Ok(m);
                 }
                 Err(last)
             }
@@ -1106,8 +1128,8 @@ impl Mouse {
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         let fw_mouse = match self.firmware_mouse() {
-            // A sleeping first-gen wireless mouse can still be shown from memory.
-            Err(Error::MouseAsleep) if self.model.protocol == Protocol::Wireless => "?".into(),
+            // A sleeping or non-echoing first-gen wireless mouse can still be shown from memory.
+            Err(Error::MouseAsleep | Error::Unsupported | Error::Timeout(_)) if self.model.protocol == Protocol::Wireless => "?".into(),
             r => r?,
         };
         let fw_dongle = self.firmware_dongle().ok().flatten();

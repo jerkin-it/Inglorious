@@ -1,8 +1,8 @@
 [package]
 name = "inglorious"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
-description = "Tiny open-source replacement for Glorious CORE: DPI, polling rate and more for the Glorious Model D2 Pro Wireless"
+description = "Tiny open-source replacement for Glorious CORE: DPI, polling rate and more for Glorious Mice"
 repository = "https://github.com/jerkin-it/Inglorious"
 license-file = "LICENSE"
 readme = "README.md"
@@ -13,7 +13,7 @@ name = "inglorious"
 path = "src/lib.rs"
 
 [[bin]]
-name = "inglorious"   # GUI
+name = "inglorious"   # GUI (Slint)
 path = "src/main.rs"
 
 [[bin]]
@@ -22,9 +22,12 @@ path = "src/bin/gdpi.rs"
 
 [dependencies]
 hidapi = "2.6"
-eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "accessibility", "compat-1-2"] }
 tray-icon = "0.27"
 winreg = "0.56"
+
+[build-dependencies]
+slint-build = "1.19.1"
 
 [profile.release]
 opt-level = 3

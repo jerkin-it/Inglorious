@@ -1,0 +1,1819 @@
+export struct StageItem {
+    index: int,
+    dpi: int,
+    dpi-str: string,
+    color: color,
+    active: bool,
+    slider-pos: float,
+}
+
+export struct SegOption {
+    value: int,
+    label: string,
+}
+
+component TipLabel inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 14px;
+    in property <int> font-weight: 400;
+    in property <color> text-color: #e8eaf0;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    in property <string> tip-title;
+    in property <string> tip-body;
+    in property <bool> tip-above: false;
+    callback show-tip(string, string, length, length, bool);
+    callback hide-tip();
+
+    width: lbl.preferred-width;
+    height: lbl.preferred-height;
+
+    lbl := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.text-color;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: center;
+    }
+
+    ta := TouchArea {
+        changed has-hover => {
+            if (root.tip-title != "") {
+                if (self.has-hover) {
+                    root.show-tip(root.tip-title, root.tip-body, root.absolute-position.x, root.tip-above ? root.absolute-position.y : (root.absolute-position.y + root.height), root.tip-above);
+                } else {
+                    root.hide-tip();
+                }
+            }
+        }
+    }
+}
+
+component AppButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <color> accent: #8b5cf6;
+    in property <color> accent-fg: #ffffff;
+    in property <length> font-size: 13px;
+    in property <length> radius: 8px;
+    in property <string> tip-title;
+    in property <string> tip-body;
+    in property <bool> tip-above: false;
+    callback clicked();
+    callback show-tip(string, string, length, length, bool);
+    callback hide-tip();
+
+    min-height: 30px;
+    border-radius: root.radius;
+    background: !root.enabled ? #1c1f29 :
+        root.primary ? (ta.pressed ? root.accent.darker(0.15) : ta.has-hover ? root.accent.brighter(0.1) : root.accent) :
+        (ta.pressed ? #3a3e50 : ta.has-hover ? #2e3242 : #222531);
+    animate background { duration: 100ms; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: center;
+        Text {
+            text: root.text;
+            font-size: root.font-size;
+            font-weight: root.primary ? 600 : 500;
+            color: !root.enabled ? #848a9b :
+                root.primary ? root.accent-fg :
+                ta.has-hover ? #ffffff : #e8eaf0;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+        changed has-hover => {
+            if (root.tip-title != "") {
+                if (self.has-hover) {
+                    root.show-tip(root.tip-title, root.tip-body, root.absolute-position.x, root.tip-above ? root.absolute-position.y : (root.absolute-position.y + root.height), root.tip-above);
+                } else {
+                    root.hide-tip();
+                }
+            }
+        }
+    }
+}
+
+component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <color> accent: #8b5cf6;
+    in property <color> accent-fg: #ffffff;
+    in property <string> tip-title;
+    in property <string> tip-body;
+    in property <bool> tip-above: false;
+    callback toggled(bool);
+    callback show-tip(string, string, length, length, bool);
+    callback hide-tip();
+
+    width: 42px;
+    height: 24px;
+    border-radius: 12px;
+    background: root.checked ? root.accent : #343846;
+    opacity: root.enabled ? 1.0 : 0.45;
+    animate background { duration: 150ms; }
+
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        y: 3px;
+        x: root.checked ? 21px : 3px;
+        background: root.checked ? root.accent-fg : #ffffff;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(!root.checked); }
+        changed has-hover => {
+            if (root.tip-title != "") {
+                if (self.has-hover) {
+                    root.show-tip(root.tip-title, root.tip-body, root.absolute-position.x, root.tip-above ? root.absolute-position.y : (root.absolute-position.y + root.height), root.tip-above);
+                } else {
+                    root.hide-tip();
+                }
+            }
+        }
+    }
+}
+
+component CheckBoxItem inherits Rectangle {
+    in property <bool> checked: false;
+    in property <string> label;
+    in property <color> accent: #8b5cf6;
+    in property <color> accent-fg: #ffffff;
+    in property <string> tip-title;
+    in property <string> tip-body;
+    in property <bool> tip-above: false;
+    callback toggled(bool);
+    callback show-tip(string, string, length, length, bool);
+    callback hide-tip();
+
+    width: row.preferred-width;
+    height: 26px;
+
+    row := HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        box := Rectangle {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: root.checked ? root.accent : #3a3e50;
+            background: root.checked ? root.accent : #222531;
+            animate background { duration: 100ms; }
+
+            if root.checked : Text {
+                text: "✓";
+                font-size: 12px;
+                font-weight: 700;
+                color: root.accent-fg;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: 13px;
+            color: #e8eaf0;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+        changed has-hover => {
+            if (root.tip-title != "") {
+                if (self.has-hover) {
+                    root.show-tip(root.tip-title, root.tip-body, root.absolute-position.x, root.tip-above ? root.absolute-position.y : (root.absolute-position.y + root.height), root.tip-above);
+                } else {
+                    root.hide-tip();
+                }
+            }
+        }
+    }
+}
+
+component SegmentedControl inherits Rectangle {
+    in property <[SegOption]> options;
+    in property <int> selected-value;
+    in property <bool> enabled: true;
+    in property <length> item-min-width: 60px;
+    in property <color> accent: #8b5cf6;
+    in property <color> accent-fg: #ffffff;
+    in property <string> tip-title;
+    in property <string> tip-body;
+    callback selected(int);
+    callback show-tip(string, string, length, length, bool);
+    callback hide-tip();
+
+    background: #0e0f14;
+    border-width: 1px;
+    border-color: #262936;
+    border-radius: 10px;
+    width: seg-row.preferred-width;
+    height: 34px;
+    horizontal-stretch: 0;
+
+    seg-row := HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        alignment: start;
+
+        for opt in root.options : Rectangle {
+            min-width: root.item-min-width;
+            height: 28px;
+            border-radius: 8px;
+            background: opt.value == root.selected-value ? root.accent :
+                (opt-ta.has-hover && root.enabled ? #1c1f29 : transparent);
+            animate background { duration: 120ms; }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: center;
+                Text {
+                    text: opt.label;
+                    font-size: 13px;
+                    font-weight: opt.value == root.selected-value ? 600 : 400;
+                    color: opt.value == root.selected-value ? root.accent-fg :
+                        (opt-ta.has-hover && root.enabled ? #e8eaf0 : #848a9b);
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+
+            opt-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => {
+                    if (opt.value != root.selected-value) {
+                        root.selected(opt.value);
+                    }
+                }
+                changed has-hover => {
+                    if (root.tip-title != "") {
+                        if (self.has-hover) {
+                            root.show-tip(root.tip-title, root.tip-body, self.absolute-position.x, self.absolute-position.y + self.height, false);
+                        } else {
+                            root.hide-tip();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component AccentSlider inherits Rectangle {
+    in property <float> value: 0.0; // 0.0 .. 1.0
+    in property <bool> enabled: true;
+    in property <color> accent: #8b5cf6;
+    in property <string> tip-title;
+    in property <string> tip-body;
+    callback changed-value(float);
+    callback show-tip(string, string, length, length, bool);
+    callback hide-tip();
+
+    height: 22px;
+    property <length> pad: 9px;
+    property <length> track-w: max(1px, root.width - root.pad * 2);
+    property <float> clamped: clamp(root.value, 0.0, 1.0);
+
+    // Track background
+    Rectangle {
+        x: root.pad;
+        y: (parent.height - self.height) / 2;
+        width: root.track-w;
+        height: 6px;
+        border-radius: 3px;
+        background: #222531;
+    }
+
+    // Trailing fill
+    Rectangle {
+        x: root.pad;
+        y: (parent.height - self.height) / 2;
+        width: max(0px, root.track-w * root.clamped);
+        height: 6px;
+        border-radius: 3px;
+        background: root.enabled ? root.accent : #343846;
+    }
+
+    // Thumb
+    Rectangle {
+        width: ta.pressed || ta.has-hover ? 18px : 16px;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: root.pad + root.track-w * root.clamped - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        background: #0e0f14;
+        border-width: 2px;
+        border-color: root.enabled ? (ta.pressed || ta.has-hover ? #ffffff : #e8eaf0) : #525668;
+        animate width, height { duration: 80ms; }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+
+        function update-from-pointer() {
+            root.changed-value(clamp((self.mouse-x - root.pad) / root.track-w, 0.0, 1.0));
+        }
+
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                self.update-from-pointer();
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                self.update-from-pointer();
+            }
+        }
+        changed has-hover => {
+            if (root.tip-title != "") {
+                if (self.has-hover) {
+                    root.show-tip(root.tip-title, root.tip-body, root.absolute-position.x, root.absolute-position.y + root.height, false);
+                } else {
+                    root.hide-tip();
+                }
+            }
+        }
+    }
+}
+
+component Spinner inherits Rectangle {
+    in property <length> size: 18px;
+    in property <color> spinner-color: #8b5cf6;
+
+    width: root.size;
+    height: root.size;
+
+    for idx in 8 : Rectangle {
+        property <angle> a: idx * 45deg;
+        property <float> phase: mod((animation-tick() / 900ms) * 8.0 - idx + 8.0, 8.0) / 8.0;
+        width: root.size * 0.2;
+        height: root.size * 0.2;
+        border-radius: self.width / 2;
+        x: (root.size - self.width) / 2 + Math.cos(a) * (root.size * 0.36);
+        y: (root.size - self.height) / 2 + Math.sin(a) * (root.size * 0.36);
+        background: root.spinner-color;
+        opacity: 0.18 + 0.82 * (1.0 - phase);
+    }
+}
+
+component BatteryGauge inherits Rectangle {
+    in property <int> percent;
+    in property <color> bar-color;
+    in property <string> tip-title;
+    in property <string> tip-body;
+    callback show-tip(string, string, length, length, bool);
+    callback hide-tip();
+
+    width: 30px;
+    height: 14px;
+
+    // Outer shell
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 26px;
+        height: 14px;
+        border-radius: 3px;
+        border-width: 1.5px;
+        border-color: #848a9b;
+        background: transparent;
+
+        Rectangle {
+            x: 3px;
+            y: 3px;
+            width: max(1.5px, (20px) * clamp(root.percent / 100.0, 0.0, 1.0));
+            height: 8px;
+            border-radius: 1px;
+            background: root.bar-color;
+        }
+    }
+
+    // Battery nub
+    Rectangle {
+        x: 27px;
+        y: 3.5px;
+        width: 2.5px;
+        height: 7px;
+        border-radius: 1px;
+        background: #848a9b;
+    }
+
+    ta := TouchArea {
+        changed has-hover => {
+            if (self.has-hover) {
+                root.show-tip(root.tip-title, root.tip-body, root.absolute-position.x - 160px, root.absolute-position.y + root.height, false);
+            } else {
+                root.hide-tip();
+            }
+        }
+    }
+}
+
+component StageRowView inherits Rectangle {
+    in property <StageItem> stage;
+    in property <bool> can-remove;
+    in property <color> accent;
+    in property <string> slider-tip-body;
+    in property <string> exact-tip-body;
+
+    callback activate-stage(int);
+    callback slider-moved(int, float);
+    callback dpi-committed(int, int);
+    callback open-color-picker(int);
+    callback remove-stage(int);
+    callback show-tip(string, string, length, length, bool);
+    callback hide-tip();
+
+    property <bool> editing-dpi: false;
+    property <length> drag-start-x: 0px;
+    property <int> drag-start-dpi: 800;
+    property <bool> dragged-dpi: false;
+
+    height: 44px;
+    border-radius: 10px;
+    background: stage.active ? #1c1f29 : #0e0f14;
+    border-width: 1px;
+    border-color: stage.active ? root.accent.transparentize(0.3) : #262936;
+    animate background, border-color { duration: 150ms; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: stretch;
+
+        // Active stage radio dot
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+
+            Rectangle {
+                x: 3px;
+                y: 3px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                border-width: 2px;
+                border-color: stage.color;
+                background: transparent;
+            }
+            if stage.active : Rectangle {
+                x: 6.5px;
+                y: 6.5px;
+                width: 9px;
+                height: 9px;
+                border-radius: 4.5px;
+                background: stage.color;
+            }
+            dot-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if (!stage.active) {
+                        root.activate-stage(stage.index);
+                    }
+                }
+                changed has-hover => {
+                    if (self.has-hover) {
+                        root.show-tip("Active stage", "Click to switch the mouse to this stage right away. The filled ring is the stage in use.", self.absolute-position.x, self.absolute-position.y + 22px, false);
+                    } else {
+                        root.hide-tip();
+                    }
+                }
+            }
+        }
+
+        // Stage number (1-based)
+        Text {
+            text: stage.index + 1;
+            font-size: 13px;
+            font-family: "Consolas";
+            color: #848a9b;
+            vertical-alignment: center;
+            width: 14px;
+        }
+
+        // Logarithmic DPI slider
+        AccentSlider {
+            horizontal-stretch: 1;
+            y: (parent.height - self.height) / 2;
+            value: stage.slider-pos;
+            accent: root.accent;
+            tip-title: "Stage DPI";
+            tip-body: root.slider-tip-body;
+            changed-value(v) => { root.slider-moved(stage.index, v); }
+            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+            hide-tip => { root.hide-tip(); }
+        }
+
+        // Exact DPI drag-or-type box
+        dpi-box := Rectangle {
+            width: 82px;
+            height: 28px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 8px;
+            background: dpi-ta.has-hover || root.editing-dpi ? #2e3242 : #222531;
+            border-width: root.editing-dpi ? 1px : 0px;
+            border-color: root.accent;
+
+            if !root.editing-dpi : Text {
+                text: stage.dpi-str;
+                font-size: 13px;
+                color: #e8eaf0;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            dpi-ta := TouchArea {
+                enabled: !root.editing-dpi;
+                mouse-cursor: !root.editing-dpi ? ew-resize : default;
+                pointer-event(event) => {
+                    if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                        root.drag-start-x = self.mouse-x;
+                        root.drag-start-dpi = stage.dpi;
+                        root.dragged-dpi = false;
+                    }
+                }
+                moved => {
+                    if (self.pressed && Math.abs(self.mouse-x - root.drag-start-x) > 3px) {
+                        root.dragged-dpi = true;
+                        root.dpi-committed(stage.index, root.drag-start-dpi + Math.round((self.mouse-x - root.drag-start-x) / 1px) * 10);
+                    }
+                }
+                clicked => {
+                    if (!root.dragged-dpi) {
+                        root.editing-dpi = true;
+                        dpi-input.text = stage.dpi;
+                        dpi-input.focus();
+                        dpi-input.select-all();
+                    }
+                }
+                changed has-hover => {
+                    if (self.has-hover && !root.editing-dpi) {
+                        root.show-tip("Exact DPI", root.exact-tip-body, self.absolute-position.x - 120px, self.absolute-position.y + self.height, false);
+                    } else {
+                        root.hide-tip();
+                    }
+                }
+            }
+
+            dpi-input := TextInput {
+                visible: root.editing-dpi;
+                width: parent.width - 12px;
+                height: parent.height;
+                x: 6px;
+                font-size: 13px;
+                color: #ffffff;
+                input-type: InputType.number;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accepted => {
+                    if (self.text != "") {
+                        root.dpi-committed(stage.index, self.text.to-float());
+                    }
+                    root.editing-dpi = false;
+                }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        root.editing-dpi = false;
+                        return accept;
+                    }
+                    return reject;
+                }
+                changed has-focus => {
+                    if (!self.has-focus && root.editing-dpi) {
+                        if (self.text != "") {
+                            root.dpi-committed(stage.index, self.text.to-float());
+                        }
+                        root.editing-dpi = false;
+                    }
+                }
+            }
+        }
+
+        // Stage color swatch
+        Rectangle {
+            width: 34px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            background: stage.color;
+            border-width: col-ta.has-hover ? 1.5px : 1px;
+            border-color: col-ta.has-hover ? #ffffff : #262936;
+
+            col-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-color-picker(stage.index); }
+                changed has-hover => {
+                    if (self.has-hover) {
+                        root.show-tip("Stage colour", "Colour tag for this stage. The app's highlight takes on the active stage's colour.", self.absolute-position.x - 180px, self.absolute-position.y + self.height, false);
+                    } else {
+                        root.hide-tip();
+                    }
+                }
+            }
+        }
+
+        // Remove button
+        Rectangle {
+            width: 24px;
+            height: 24px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            background: rem-ta.has-hover && root.can-remove ? #2e3242 : transparent;
+
+            Text {
+                text: "×";
+                font-size: 16px;
+                color: root.can-remove ? (rem-ta.has-hover ? #ffffff : #848a9b) : #343846;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            rem-ta := TouchArea {
+                enabled: root.can-remove;
+                mouse-cursor: root.can-remove ? pointer : default;
+                clicked => { root.remove-stage(stage.index); }
+                changed has-hover => {
+                    if (self.has-hover && root.can-remove) {
+                        root.show-tip("Remove stage", "Delete this DPI step.", self.absolute-position.x - 140px, self.absolute-position.y + self.height, false);
+                    } else {
+                        root.hide-tip();
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Inglorious";
+    icon: root.window-icon;
+    preferred-width: 640px;
+    preferred-height: 820px;
+    min-width: 560px;
+    min-height: 560px;
+    background: #0c0d11;
+
+    // App icon
+    in property <image> window-icon;
+
+    // Connection / device status
+    in property <bool> has-snapshot: false;
+    in property <string> header-title: "INGLORIOUS";
+    in property <string> header-sub: "Inglorious";
+    in property <bool> has-battery: false;
+    in property <int> battery-percent: 0;
+    in property <bool> battery-charging: false;
+    in property <color> battery-color: #e8eaf0;
+    in property <string> disconnected-err: "";
+    in property <string> waiting-err: "";
+
+    // Theme accent (animated smoothly in Slint)
+    in property <color> target-accent: #8b5cf6;
+    in property <color> accent-fg: #ffffff;
+    property <color> accent: root.target-accent;
+    animate accent { duration: 250ms; easing: ease-out; }
+
+    // Footer status
+    in property <bool> busy: true;
+    in property <bool> is-dirty: false;
+    in property <string> status-text: "";
+    in property <color> status-color: #34d399;
+    in property <string> reload-tip: "Read settings back from the mouse";
+
+    // Profile bar
+    in property <[SegOption]> profile-options;
+    in property <int> viewed-profile: 1;
+    in property <int> current-profile: 1;
+
+    // Stages
+    in property <int> active-dpi: 800;
+    in property <color> active-stage-color: #8b5cf6;
+    in property <string> stage-summary: "Stage 1 of 1";
+    in property <bool> can-add-stage: true;
+    in property <string> add-stage-tip: "";
+    in property <[StageItem]> stages;
+    in property <string> slider-tip-body: "";
+    in property <string> exact-tip-body: "";
+    in property <[int]> presets: [400, 800, 1200, 1600, 3200, 6400];
+
+    // Performance
+    in property <[SegOption]> poll-options;
+    in property <int> polling-hz: 1000;
+    in property <string> poll-tip-body: "";
+    in property <bool> has-lod: true;
+    in property <[SegOption]> lod-options;
+    in property <int> lod-value: 1;
+    in property <string> lod-tip-body: "";
+    in property <bool> has-motion-sync: true;
+    in property <bool> motion-sync: false;
+    in property <bool> has-debounce: true;
+    in property <float> debounce-pos: 0.0;
+    in property <string> debounce-label: "0 ms";
+
+    // Device
+    in property <bool> has-sleep: true;
+    in property <float> sleep-pos: 0.15;
+    in property <string> sleep-label: "10 min";
+    in property <bool> sleep-never: false;
+    in property <bool> autostart: false;
+    in property <string> firmware-text: "";
+    in property <bool> has-readback: true;
+
+    // Color picker modal state
+    in-out property <bool> picker-open: false;
+    in-out property <int> picker-stage: 0;
+    in-out property <int> picker-r: 139;
+    in-out property <int> picker-g: 92;
+    in-out property <int> picker-b: 246;
+    in-out property <color> picker-preview: #8b5cf6;
+    in-out property <string> picker-hex: "#8B5CF6";
+
+    // Scrollbar fade state
+    property <length> last-scroll-y: 0px;
+    property <float> scroll-hint: 0.0;
+    animate scroll-hint { duration: 400ms; }
+
+    scroll-fade-timer := Timer {
+        interval: 800ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.scroll-hint = 0.0;
+        }
+    }
+
+    // Tooltip state
+    property <string> tip-title: "";
+    property <string> tip-body: "";
+    property <length> tip-x: 0px;
+    property <length> tip-y: 0px;
+    property <bool> tip-above: false;
+    property <bool> tip-shown: false;
+
+    tip-timer := Timer {
+        interval: 350ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.tip-shown = true;
+        }
+    }
+
+    function show-tip(title: string, body: string, raw-x: length, raw-y: length, above: bool) {
+        root.tip-title = title;
+        root.tip-body = body;
+        root.tip-x = raw-x;
+        root.tip-y = raw-y;
+        root.tip-above = above;
+        root.tip-shown = false;
+        tip-timer.running = true;
+    }
+
+    function hide-tip() {
+        tip-timer.running = false;
+        root.tip-shown = false;
+    }
+
+    // Callbacks to Rust backend
+    callback retry-refresh();
+    callback reload-clicked();
+    callback revert-clicked();
+    callback apply-clicked();
+    callback select-profile(int);
+    callback switch-profile(int);
+    callback add-stage();
+    callback activate-stage(int);
+    callback stage-slider-changed(int, float);
+    callback stage-dpi-changed(int, int);
+    callback open-color-picker(int);
+    callback picker-rgb-changed(int, int, int, int);
+    callback remove-stage(int);
+    callback preset-clicked(int);
+    callback polling-changed(int);
+    callback lod-changed(int);
+    callback motion-sync-toggled(bool);
+    callback debounce-slider-changed(float);
+    callback sleep-slider-changed(float);
+    callback sleep-never-toggled(bool);
+    callback autostart-toggled(bool);
+
+    FocusScope {
+        capture-key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "s" || event.text == "S")) {
+                if (root.is-dirty && !root.busy && root.has-snapshot) {
+                    root.apply-clicked();
+                }
+                return accept;
+            }
+            if (event.text == Key.Escape && root.picker-open) {
+                root.picker-open = false;
+                return accept;
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            // ---------------------------------------------------------------
+            // Header
+            // ---------------------------------------------------------------
+            Rectangle {
+                background: #0c0d11;
+                HorizontalLayout {
+                    padding-left: 22px;
+                    padding-right: 22px;
+                    padding-top: 18px;
+                    padding-bottom: 10px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: root.header-title;
+                            font-size: 20px;
+                            font-weight: 700;
+                            color: #e8eaf0;
+                        }
+                        Text {
+                            text: root.header-sub;
+                            font-size: 12px;
+                            color: #848a9b;
+                        }
+                    }
+
+                    if root.has-battery : HorizontalLayout {
+                        y: (parent.height - self.height) / 2;
+                        height: 22px;
+                        spacing: 8px;
+                        alignment: end;
+                        BatteryGauge {
+                            y: (parent.height - self.height) / 2;
+                            percent: root.battery-percent;
+                            bar-color: root.battery-color;
+                            tip-title: "Battery";
+                            tip-body: "Charge level reported by the mouse. Updates every 30 seconds.";
+                            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                            hide-tip => { root.hide-tip(); }
+                        }
+                        TipLabel {
+                            y: (parent.height - self.height) / 2;
+                            height: 22px;
+                            text: root.battery-charging ? (root.battery-percent + "%  charging") : (root.battery-percent + "%");
+                            font-size: 14px;
+                            font-weight: 700;
+                            text-color: root.battery-color;
+                            tip-title: "Battery";
+                            tip-body: "Charge level reported by the mouse. Updates every 30 seconds.";
+                            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x - 180px, y, a); }
+                            hide-tip => { root.hide-tip(); }
+                        }
+                    }
+                }
+            }
+
+            // ---------------------------------------------------------------
+            // Body (Empty state OR scrollable cards)
+            // ---------------------------------------------------------------
+            Rectangle {
+                vertical-stretch: 1;
+                background: #0c0d11;
+                clip: true;
+
+                // Empty / Disconnected / Waiting / Loading
+                if !root.has-snapshot : VerticalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 84px;
+                    alignment: start;
+                    spacing: 10px;
+
+                    if root.disconnected-err != "" : VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Mouse not found";
+                            font-size: 22px;
+                            font-weight: 700;
+                            color: #e8eaf0;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.disconnected-err;
+                            font-size: 14px;
+                            color: #848a9b;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        Rectangle { height: 6px; }
+                        HorizontalLayout {
+                            alignment: center;
+                            Spinner { size: 18px; spinner-color: #848a9b; }
+                        }
+                        Text {
+                            text: "Searching…";
+                            font-size: 12px;
+                            color: #848a9b;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if root.disconnected-err == "" && root.waiting-err != "" : VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Waiting for the mouse";
+                            font-size: 22px;
+                            font-weight: 700;
+                            color: #e8eaf0;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.waiting-err;
+                            font-size: 14px;
+                            color: #848a9b;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        Rectangle { height: 6px; }
+                        HorizontalLayout {
+                            alignment: center;
+                            AppButton {
+                                text: "Retry now";
+                                min-width: 110px;
+                                min-height: 32px;
+                                clicked => { root.retry-refresh(); }
+                            }
+                        }
+                        Text {
+                            text: "Retrying automatically every few seconds…";
+                            font-size: 12px;
+                            color: #848a9b;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if root.disconnected-err == "" && root.waiting-err == "" : VerticalLayout {
+                        spacing: 12px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Spinner { size: 28px; spinner-color: #8b5cf6; }
+                        }
+                        Text {
+                            text: "Reading mouse settings…";
+                            font-size: 14px;
+                            color: #848a9b;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Main Scrollable Content
+                if root.has-snapshot : Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+
+                    flick := Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        content-height: content.preferred-height;
+                        interactive: false; // wheel scrolls smoothly without stealing button drags
+
+                        changed content-y => {
+                            if (Math.abs(self.content-y - root.last-scroll-y) > 0.5px) {
+                                root.last-scroll-y = self.content-y;
+                                root.scroll-hint = 1.0;
+                                scroll-fade-timer.restart();
+                            }
+                        }
+
+                        content := VerticalLayout {
+                            x: 0px;
+                            y: 0px;
+                            width: flick.width;
+                            height: self.preferred-height;
+                            padding-left: 20px;
+                            padding-right: 20px;
+                            padding-top: 8px;
+                            padding-bottom: 16px;
+                            spacing: 14px;
+
+                        // ---------------------------------------------------
+                        // Profile Bar
+                        // ---------------------------------------------------
+                        HorizontalLayout {
+                            height: 34px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                alignment: start;
+                                TipLabel {
+                                    height: 34px;
+                                    text: "PROFILE";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    text-color: #848a9b;
+                                    tip-title: "Profiles";
+                                    tip-body: "Three setups stored on the mouse itself, each with its own DPI and performance settings. The dot marks the one in use; * means unsaved edits.";
+                                    show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                    hide-tip => { root.hide-tip(); }
+                                }
+                                SegmentedControl {
+                                    options: root.profile-options;
+                                    selected-value: root.viewed-profile;
+                                    item-min-width: 56px;
+                                    accent: root.accent;
+                                    accent-fg: root.accent-fg;
+                                    tip-title: "Profiles";
+                                    tip-body: "Three setups stored on the mouse itself, each with its own DPI and performance settings. The dot marks the one in use; * means unsaved edits.";
+                                    selected(v) => { root.select-profile(v); }
+                                    show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                    hide-tip => { root.hide-tip(); }
+                                }
+                            }
+
+                            if root.viewed-profile != root.current-profile : AppButton {
+                                y: (parent.height - self.height) / 2;
+                                height: 30px;
+                                text: "Use profile " + root.viewed-profile;
+                                enabled: !root.busy;
+                                tip-title: "Switch profile";
+                                tip-body: "Make this profile the one the mouse uses right now.";
+                                clicked => { root.switch-profile(root.viewed-profile); }
+                                show-tip(t, b, x, y, a) => { root.show-tip(t, b, x - 140px, y, a); }
+                                hide-tip => { root.hide-tip(); }
+                            }
+
+                            if root.viewed-profile == root.current-profile : HorizontalLayout {
+                                height: 34px;
+                                spacing: 8px;
+                                alignment: end;
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: #34d399;
+                                }
+                                Text {
+                                    text: "active on mouse";
+                                    font-size: 12px;
+                                    color: #34d399;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // ---------------------------------------------------
+                        // Stages Card
+                        // ---------------------------------------------------
+                        Rectangle {
+                            background: #15171e;
+                            border-width: 1px;
+                            border-color: #262936;
+                            border-radius: 14px;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 10px;
+
+                                // Top row: hero DPI + Add stage
+                                HorizontalLayout {
+                                    alignment: space-between;
+
+                                    VerticalLayout {
+                                        spacing: 0px;
+                                        TipLabel {
+                                            text: "DPI";
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            text-color: #848a9b;
+                                            tip-title: "DPI";
+                                            tip-body: "Sensor sensitivity. Higher DPI moves the cursor farther for the same hand movement. This is the stage currently in use.";
+                                            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                            hide-tip => { root.hide-tip(); }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            alignment: start;
+                                            TipLabel {
+                                                text: root.active-dpi;
+                                                font-size: 50px;
+                                                font-weight: 700;
+                                                text-color: #e8eaf0;
+                                                tip-title: "DPI";
+                                                tip-body: "Sensor sensitivity. Higher DPI moves the cursor farther for the same hand movement. This is the stage currently in use.";
+                                                show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                                hide-tip => { root.hide-tip(); }
+                                            }
+                                            Rectangle {
+                                                width: 12px;
+                                                height: 12px;
+                                                border-radius: 6px;
+                                                y: (parent.height - self.height) / 2;
+                                                background: root.active-stage-color;
+                                            }
+                                        }
+                                        Text {
+                                            text: root.stage-summary;
+                                            font-size: 12px;
+                                            color: #848a9b;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: start;
+                                        AppButton {
+                                            text: "+ Add stage";
+                                            enabled: root.can-add-stage;
+                                            tip-title: "Add stage";
+                                            tip-body: root.add-stage-tip;
+                                            clicked => { root.add-stage(); }
+                                            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x - 170px, y, a); }
+                                            hide-tip => { root.hide-tip(); }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { height: 2px; }
+
+                                // Stage rows
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    for st in root.stages : StageRowView {
+                                        stage: st;
+                                        can-remove: root.stages.length > 1;
+                                        accent: root.accent;
+                                        slider-tip-body: root.slider-tip-body;
+                                        exact-tip-body: root.exact-tip-body;
+                                        activate-stage(idx) => { root.activate-stage(idx); }
+                                        slider-moved(idx, pos) => { root.stage-slider-changed(idx, pos); }
+                                        dpi-committed(idx, dpi) => { root.stage-dpi-changed(idx, dpi); }
+                                        open-color-picker(idx) => { root.open-color-picker(idx); }
+                                        remove-stage(idx) => { root.remove-stage(idx); }
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                }
+
+                                Rectangle { height: 2px; }
+
+                                // Presets row
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+
+                                    TipLabel {
+                                        height: 26px;
+                                        text: "Presets";
+                                        font-size: 12px;
+                                        text-color: #848a9b;
+                                        tip-title: "Presets";
+                                        tip-body: "One click sets the active stage to a common DPI. Press Apply to save it.";
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+
+                                    for p in root.presets : AppButton {
+                                        text: p;
+                                        font-size: 12px;
+                                        min-height: 26px;
+                                        radius: 6px;
+                                        tip-title: "Presets";
+                                        tip-body: "One click sets the active stage to a common DPI. Press Apply to save it.";
+                                        clicked => { root.preset-clicked(p); }
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---------------------------------------------------
+                        // Performance Card
+                        // ---------------------------------------------------
+                        Rectangle {
+                            background: #15171e;
+                            border-width: 1px;
+                            border-color: #262936;
+                            border-radius: 14px;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 14px;
+
+                                Text {
+                                    text: "PERFORMANCE";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: #848a9b;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 24px;
+                                    alignment: start;
+                                    TipLabel {
+                                        width: 120px;
+                                        height: 34px;
+                                        text: "Polling rate";
+                                        tip-title: "Polling rate";
+                                        tip-body: root.poll-tip-body;
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                    SegmentedControl {
+                                        options: root.poll-options;
+                                        selected-value: root.polling-hz;
+                                        item-min-width: 72px;
+                                        accent: root.accent;
+                                        accent-fg: root.accent-fg;
+                                        tip-title: "Polling rate";
+                                        tip-body: root.poll-tip-body;
+                                        selected(v) => { root.polling-changed(v); }
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                }
+
+                                if root.has-lod : HorizontalLayout {
+                                    spacing: 24px;
+                                    alignment: start;
+                                    TipLabel {
+                                        width: 120px;
+                                        height: 34px;
+                                        text: "Lift-off distance";
+                                        tip-title: "Lift-off distance";
+                                        tip-body: root.lod-tip-body;
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                    SegmentedControl {
+                                        options: root.lod-options;
+                                        selected-value: root.lod-value;
+                                        item-min-width: 76px;
+                                        accent: root.accent;
+                                        accent-fg: root.accent-fg;
+                                        tip-title: "Lift-off distance";
+                                        tip-body: root.lod-tip-body;
+                                        selected(v) => { root.lod-changed(v); }
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                }
+
+                                if root.has-motion-sync : HorizontalLayout {
+                                    spacing: 24px;
+                                    alignment: start;
+                                    TipLabel {
+                                        width: 120px;
+                                        height: 24px;
+                                        text: "Motion sync";
+                                        tip-title: "Motion sync";
+                                        tip-body: "Lines up sensor reads with each USB report for more consistent tracking. Costs a fraction of a millisecond of delay.";
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                    ToggleSwitch {
+                                        y: (parent.height - self.height) / 2;
+                                        checked: root.motion-sync;
+                                        accent: root.accent;
+                                        accent-fg: root.accent-fg;
+                                        tip-title: "Motion sync";
+                                        tip-body: "Lines up sensor reads with each USB report for more consistent tracking. Costs a fraction of a millisecond of delay.";
+                                        toggled(v) => { root.motion-sync-toggled(v); }
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                }
+
+                                if root.has-debounce : HorizontalLayout {
+                                    spacing: 24px;
+                                    alignment: start;
+                                    TipLabel {
+                                        width: 120px;
+                                        height: 26px;
+                                        text: "Click debounce";
+                                        tip-title: "Click debounce";
+                                        tip-body: "Minimum gap between registered clicks. 0 ms is fastest; raise it if the mouse gives accidental double-clicks.";
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        alignment: start;
+                                        AccentSlider {
+                                            width: 220px;
+                                            y: (parent.height - self.height) / 2;
+                                            value: root.debounce-pos;
+                                            accent: root.accent;
+                                            tip-title: "Click debounce";
+                                            tip-body: "Minimum gap between registered clicks. 0 ms is fastest; raise it if the mouse gives accidental double-clicks.";
+                                            changed-value(v) => { root.debounce-slider-changed(v); }
+                                            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                            hide-tip => { root.hide-tip(); }
+                                        }
+                                        Rectangle {
+                                            width: 58px;
+                                            height: 26px;
+                                            border-radius: 6px;
+                                            background: #222531;
+                                            Text {
+                                                text: root.debounce-label;
+                                                font-size: 13px;
+                                                color: #e8eaf0;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---------------------------------------------------
+                        // Device Card
+                        // ---------------------------------------------------
+                        Rectangle {
+                            background: #15171e;
+                            border-width: 1px;
+                            border-color: #262936;
+                            border-radius: 14px;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 14px;
+
+                                Text {
+                                    text: "DEVICE";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: #848a9b;
+                                }
+
+                                if root.has-sleep : HorizontalLayout {
+                                    spacing: 24px;
+                                    alignment: start;
+                                    TipLabel {
+                                        width: 120px;
+                                        height: 26px;
+                                        text: "Sleep after";
+                                        tip-title: "Sleep after";
+                                        tip-body: "Idle time before the mouse sleeps to save battery. A click or movement wakes it. Applies to all profiles.";
+                                        tip-above: true;
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        alignment: start;
+                                        AccentSlider {
+                                            width: 180px;
+                                            y: (parent.height - self.height) / 2;
+                                            enabled: !root.sleep-never;
+                                            value: root.sleep-pos;
+                                            accent: root.accent;
+                                            tip-title: "Sleep after";
+                                            tip-body: "Idle time before the mouse sleeps to save battery. A click or movement wakes it. Applies to all profiles.";
+                                            changed-value(v) => { root.sleep-slider-changed(v); }
+                                            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y - 28px, true); }
+                                            hide-tip => { root.hide-tip(); }
+                                        }
+                                        Rectangle {
+                                            width: 62px;
+                                            height: 26px;
+                                            border-radius: 6px;
+                                            background: #222531;
+                                            opacity: root.sleep-never ? 0.45 : 1.0;
+                                            Text {
+                                                text: root.sleep-label;
+                                                font-size: 13px;
+                                                color: #e8eaf0;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        CheckBoxItem {
+                                            checked: root.sleep-never;
+                                            label: "Never";
+                                            accent: root.accent;
+                                            accent-fg: root.accent-fg;
+                                            tip-title: "Never sleep";
+                                            tip-body: "Keeps the mouse awake at all times. Instant response, but the battery drains noticeably faster.";
+                                            tip-above: true;
+                                            toggled(v) => { root.sleep-never-toggled(v); }
+                                            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x - 120px, y, a); }
+                                            hide-tip => { root.hide-tip(); }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 24px;
+                                    alignment: start;
+                                    TipLabel {
+                                        width: 120px;
+                                        height: 24px;
+                                        text: "Start with Windows";
+                                        tip-title: "Start with Windows";
+                                        tip-body: "Launch Inglorious quietly in the system tray when you sign in. Closing the window always keeps it running in the tray; use Quit in the tray menu to exit.";
+                                        tip-above: true;
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                    ToggleSwitch {
+                                        y: (parent.height - self.height) / 2;
+                                        checked: root.autostart;
+                                        accent: root.accent;
+                                        accent-fg: root.accent-fg;
+                                        tip-title: "Start with Windows";
+                                        tip-body: "Launch Inglorious quietly in the system tray when you sign in. Closing the window always keeps it running in the tray; use Quit in the tray menu to exit.";
+                                        tip-above: true;
+                                        toggled(v) => { root.autostart-toggled(v); }
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 24px;
+                                    alignment: start;
+                                    TipLabel {
+                                        width: 120px;
+                                        height: 20px;
+                                        text: "Firmware";
+                                        tip-title: "Firmware";
+                                        tip-body: "Software versions running on the mouse and the wireless dongle. Read-only.";
+                                        tip-above: true;
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                    TipLabel {
+                                        height: 20px;
+                                        text: root.firmware-text;
+                                        text-color: #848a9b;
+                                        tip-title: "Firmware";
+                                        tip-body: "Software versions running on the mouse and the wireless dongle. Read-only.";
+                                        tip-above: true;
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                }
+
+                                if !root.has-readback : Text {
+                                    text: "This mouse can't report its settings, so the values shown are what Inglorious last wrote. Changes made in other software won't appear here.";
+                                    font-size: 12px;
+                                    color: #fbbf24;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                    }
+
+                    // Subtle edge scrollbar (appears faintly on scroll or bar hover)
+                    if flick.content-height > flick.height : Rectangle {
+                        x: parent.width - 10px;
+                        y: 4px;
+                        width: 6px;
+                        height: parent.height - 8px;
+
+                        property <float> visible-ratio: flick.height / flick.content-height;
+                        property <length> thumb-h: max(28px, self.height * visible-ratio);
+                        property <float> scroll-frac: clamp(-flick.content-y / max(1px, flick.content-height - flick.height), 0.0, 1.0);
+
+                        Rectangle {
+                            width: 6px;
+                            height: parent.thumb-h;
+                            y: (parent.height - self.height) * parent.scroll-frac;
+                            border-radius: 3px;
+                            background: #ffffff;
+                            opacity: sb-ta.has-hover || sb-ta.pressed ? 0.14 : (root.scroll-hint * 0.10);
+                        }
+
+                        sb-ta := TouchArea {
+                            moved => {
+                                if (self.pressed) {
+                                    flick.content-y = -clamp((self.mouse-y - parent.thumb-h / 2) / max(1px, parent.height - parent.thumb-h), 0.0, 1.0) * (flick.content-height - flick.height);
+                                }
+                            }
+                            pointer-event(event) => {
+                                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                                    flick.content-y = -clamp((self.mouse-y - parent.thumb-h / 2) / max(1px, parent.height - parent.thumb-h), 0.0, 1.0) * (flick.content-height - flick.height);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------------------------------------------------------------
+            // Footer
+            // ---------------------------------------------------------------
+            Rectangle {
+                background: #15171e;
+                border-width: 1px;
+                border-color: #262936;
+                height: 58px;
+
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    alignment: space-between;
+
+                    // Left status
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+
+                        if root.busy : HorizontalLayout {
+                            spacing: 8px;
+                            Spinner {
+                                y: (parent.height - self.height) / 2;
+                                size: 16px;
+                                spinner-color: root.accent;
+                            }
+                            Text {
+                                text: "Talking to mouse…";
+                                font-size: 13px;
+                                color: #848a9b;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if !root.busy && root.status-text != "" : Text {
+                            text: root.status-text;
+                            font-size: 13px;
+                            color: root.status-color;
+                            vertical-alignment: center;
+                        }
+
+                        if !root.busy && root.status-text == "" && root.is-dirty : Text {
+                            text: "Unsaved changes";
+                            font-size: 13px;
+                            color: #fbbf24;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Right action buttons
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: end;
+
+                        AppButton {
+                            y: (parent.height - self.height) / 2;
+                            height: 32px;
+                            text: "Reload";
+                            min-width: 80px;
+                            enabled: !root.busy && root.has-snapshot;
+                            tip-title: "Reload";
+                            tip-body: root.reload-tip;
+                            tip-above: true;
+                            clicked => { root.reload-clicked(); }
+                            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x - 80px, y, a); }
+                            hide-tip => { root.hide-tip(); }
+                        }
+                        AppButton {
+                            y: (parent.height - self.height) / 2;
+                            height: 32px;
+                            text: "Revert";
+                            min-width: 80px;
+                            enabled: root.is-dirty && !root.busy;
+                            clicked => { root.revert-clicked(); }
+                        }
+                        AppButton {
+                            y: (parent.height - self.height) / 2;
+                            height: 32px;
+                            text: "Apply";
+                            min-width: 96px;
+                            primary: true;
+                            accent: root.accent;
+                            accent-fg: root.accent-fg;
+                            enabled: root.is-dirty && !root.busy && root.has-snapshot;
+                            tip-title: "Apply";
+                            tip-body: "Write changes to the mouse (Ctrl+S)";
+                            tip-above: true;
+                            clicked => { root.apply-clicked(); }
+                            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x - 120px, y, a); }
+                            hide-tip => { root.hide-tip(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // Color Picker Modal Overlay
+        // -------------------------------------------------------------------
+        if root.picker-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000088;
+
+            TouchArea {
+                clicked => { root.picker-open = false; }
+            }
+
+            Rectangle {
+                width: 310px;
+                height: 295px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: #15171e;
+                border-width: 1px;
+                border-color: #262936;
+                border-radius: 14px;
+
+                // Block backdrop clicks inside dialog
+                TouchArea {}
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "Stage " + (root.picker-stage + 1) + " Colour";
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: #e8eaf0;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: root.picker-hex;
+                                font-size: 12px;
+                                font-family: "Consolas";
+                                color: #848a9b;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: 32px;
+                                height: 22px;
+                                border-radius: 6px;
+                                background: root.picker-preview;
+                                border-width: 1px;
+                                border-color: #262936;
+                            }
+                        }
+                    }
+
+                    // Quick swatches
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: center;
+                        for sw in [
+                            { r: 255, g: 255, b: 0, c: #ffff00 },
+                            { r: 0, g: 0, b: 255, c: #0000ff },
+                            { r: 255, g: 0, b: 0, c: #ff0000 },
+                            { r: 0, g: 255, b: 0, c: #00ff00 },
+                            { r: 255, g: 0, b: 255, c: #ff00ff },
+                            { r: 0, g: 255, b: 255, c: #00ffff },
+                            { r: 139, g: 92, b: 246, c: #8b5cf6 },
+                            { r: 255, g: 255, b: 255, c: #ffffff },
+                        ] : Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: 6px;
+                            background: sw.c;
+                            border-width: 1px;
+                            border-color: sw-ta.has-hover ? #ffffff : #262936;
+                            sw-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.picker-rgb-changed(root.picker-stage, sw.r, sw.g, sw.b);
+                                }
+                            }
+                        }
+                    }
+
+                    // R slider
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: "R"; width: 14px; font-family: "Consolas"; color: #f87171; vertical-alignment: center; }
+                        AccentSlider {
+                            horizontal-stretch: 1;
+                            y: (parent.height - self.height) / 2;
+                            value: root.picker-r / 255.0;
+                            accent: #f87171;
+                            changed-value(v) => {
+                                root.picker-rgb-changed(root.picker-stage, Math.round(v * 255.0), root.picker-g, root.picker-b);
+                            }
+                        }
+                        Text { text: root.picker-r; width: 28px; font-family: "Consolas"; color: #e8eaf0; horizontal-alignment: right; vertical-alignment: center; }
+                    }
+
+                    // G slider
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: "G"; width: 14px; font-family: "Consolas"; color: #34d399; vertical-alignment: center; }
+                        AccentSlider {
+                            horizontal-stretch: 1;
+                            y: (parent.height - self.height) / 2;
+                            value: root.picker-g / 255.0;
+                            accent: #34d399;
+                            changed-value(v) => {
+                                root.picker-rgb-changed(root.picker-stage, root.picker-r, Math.round(v * 255.0), root.picker-b);
+                            }
+                        }
+                        Text { text: root.picker-g; width: 28px; font-family: "Consolas"; color: #e8eaf0; horizontal-alignment: right; vertical-alignment: center; }
+                    }
+
+                    // B slider
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: "B"; width: 14px; font-family: "Consolas"; color: #60a5fa; vertical-alignment: center; }
+                        AccentSlider {
+                            horizontal-stretch: 1;
+                            y: (parent.height - self.height) / 2;
+                            value: root.picker-b / 255.0;
+                            accent: #60a5fa;
+                            changed-value(v) => {
+                                root.picker-rgb-changed(root.picker-stage, root.picker-r, root.picker-g, Math.round(v * 255.0));
+                            }
+                        }
+                        Text { text: root.picker-b; width: 28px; font-family: "Consolas"; color: #e8eaf0; horizontal-alignment: right; vertical-alignment: center; }
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        AppButton {
+                            text: "Done";
+                            primary: true;
+                            accent: root.accent;
+                            accent-fg: root.accent-fg;
+                            min-width: 80px;
+                            clicked => { root.picker-open = false; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // Floating Hover Tooltip
+        // -------------------------------------------------------------------
+        if root.tip-shown && root.tip-title != "" : tip-box := Rectangle {
+            width: tip-content.preferred-width;
+            height: tip-content.preferred-height;
+            x: clamp(root.tip-x, 12px, root.width - self.width - 12px);
+            y: clamp(root.tip-above ? (root.tip-y - self.height - 6px) : (root.tip-y + 6px), 12px, root.height - self.height - 12px);
+            background: #15171e;
+            border-width: 1px;
+            border-color: #262936;
+            border-radius: 8px;
+            drop-shadow-blur: 14px;
+            drop-shadow-color: #00000099;
+
+            tip-content := VerticalLayout {
+                padding-left: 11px;
+                padding-right: 11px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 3px;
+
+                Text {
+                    max-width: 248px;
+                    text: root.tip-title;
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: #e8eaf0;
+                    wrap: word-wrap;
+                }
+                Text {
+                    max-width: 248px;
+                    text: root.tip-body;
+                    font-size: 12px;
+                    color: #848a9b;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,5 @@
 //! System tray icon, "Start with Windows" and single-instance support.
 
-use eframe::egui;
 use std::sync::mpsc::Sender;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -24,7 +23,10 @@ pub struct Tray {
 }
 
 impl Tray {
-    pub fn new(tx: Sender<TrayMsg>, ctx: egui::Context, autostart_on: bool) -> Option<Self> {
+    pub fn new<F>(tx: Sender<TrayMsg>, wake: F, autostart_on: bool) -> Option<Self>
+    where
+        F: Fn() + Send + Sync + Clone + 'static,
+    {
         let open = MenuItem::new("Open Inglorious", true, None);
         let profiles: Vec<CheckMenuItem> = (1..=inglorious::PROFILES)
             .map(|p| CheckMenuItem::new(format!("Profile {p}"), true, false, None))
@@ -52,11 +54,11 @@ impl Tray {
             .build()
             .ok()?;
 
-        let (tx2, ctx2) = (tx.clone(), ctx.clone());
+        let (tx2, wake2) = (tx.clone(), wake.clone());
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
                 let _ = tx2.send(TrayMsg::Toggle);
-                ctx2.request_repaint();
+                wake2();
             }
         }));
 
@@ -77,7 +79,7 @@ impl Tray {
                 return;
             };
             let _ = tx.send(msg);
-            ctx.request_repaint();
+            wake();
         })));
 
         let profile_shown = vec![true; profiles.len()];
@@ -264,7 +266,10 @@ pub fn claim_single_instance() -> Option<isize> {
 }
 
 /// Background thread: whenever another launch signals us, ask the UI to show itself.
-pub fn watch_show_requests(event: isize, tx: Sender<TrayMsg>, ctx: egui::Context) {
+pub fn watch_show_requests<F>(event: isize, tx: Sender<TrayMsg>, wake: F)
+where
+    F: Fn() + Send + Sync + 'static,
+{
     if event == 0 {
         return;
     }
@@ -273,6 +278,6 @@ pub fn watch_show_requests(event: isize, tx: Sender<TrayMsg>, ctx: egui::Context
             return;
         }
         let _ = tx.send(TrayMsg::Show);
-        ctx.request_repaint();
+        wake();
     });
 }

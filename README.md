@@ -3,7 +3,9 @@
 **A tiny, open-source replacement for Glorious CORE, for Glorious Mice on Windows.**
 
 Change DPI, polling rate, lift-off distance, motion sync and debounce from a clean
-5 MB app that sits in your system tray. No account, no 500 MB Electron app, no
+app that sits in your system tray. Now completely rewritten from `egui` to **Slint**
+(software-rendered), cutting memory usage from **50–90+ MB down to just 5–8 MB** —
+and packaged with a Windows installer. No account, no 500 MB Electron app, no
 background services.
 
 ![Inglorious screenshot](docs/screenshot.png)
@@ -34,18 +36,18 @@ and opens instantly.
 | Device | Status |
 |---|---|
 | Model D2 Pro Wireless (1K), dongle and cable | ✅ Tested |
-| Model O Wireless (VID 258a, PID 2022 dongle / 2011 cable) | 🧪 Added, untested on hardware |
-| Model D, wired (VID 258a, PID 0033) | 🧪 Added, untested on hardware |
-| Model O / O-, wired (VID 258a, PID 0036) | 🧪 Added, untested on hardware |
+| Model O Wireless (VID `258a`, PID `2022` dongle / `2011` cable) | 🧪 Added, hardware testing welcome (thanks [@sartorisjohn](https://github.com/sartorisjohn)) |
+| Model O Classic Wireless, wired USB-C (VID `3794`, PID `a100`) | 🧪 Added, hardware testing welcome (thanks [@rodncrr](https://github.com/rodncrr)) |
+| Model D, wired (VID `258a`, PID `0033`) | 🧪 Added, untested on hardware |
+| Model O / O-, wired (VID `258a`, PID `0036`) | 🧪 Added, untested on hardware |
 | Model O 2 Pro, Series One/Two Pro and other "Pro Wireless" mice | ❓ Probably the same protocol, but not supported yet ([help wanted](#adding-another-mouse)) |
 
 Windows 10/11, 64-bit.
 
 ## Install
 
-1. Download `inglorious.exe` (and `gdpi.exe` if you want the CLI) from
-   [**Releases**](../../releases/latest).
-2. Run it. Nothing to install.
+1. Download **`Inglorious-Setup-*-x64.exe`** (Windows installer, includes `gdpi.exe` and optional Start with Windows) — or download standalone `inglorious.exe` / `gdpi.exe` — from [**Releases**](../../releases/latest).
+2. Run the installer (or run `inglorious.exe` directly).
 3. **Quit Glorious CORE** (and ideally remove it from startup). It talks to the mouse in
    the background and can overwrite your settings when it starts.
 
@@ -114,7 +116,8 @@ readable JavaScript) and was confirmed on hardware. Every command is documented 
 | File | Purpose |
 |---|---|
 | `src/lib.rs` | Protocol library: opens the device, reads and writes every setting |
-| `src/main.rs` | The GUI ([egui](https://github.com/emilk/egui)) |
+| `src/main.rs` | The GUI backend ([Slint](https://slint.dev)) |
+| `ui/main.slint` | Declarative Slint UI layout and widgets |
 | `src/tray.rs` | Tray icon, Start with Windows, single instance |
 | `src/bin/gdpi.rs` | Command-line tool |
 

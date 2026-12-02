@@ -1,10 +1,10 @@
-//! gdpi: command-line control for the Glorious Model D2 Pro Wireless.
+//! gdpi: command-line control for Glorious Mice.
 
 use inglorious::*;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-gdpi: Glorious Model D2 Pro command-line tool
+gdpi: command-line tool for Glorious Mice
 
 USAGE:
     gdpi [--profile N] <command> [args]
