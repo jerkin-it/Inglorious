@@ -238,6 +238,7 @@ extern "system" {
     fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> isize;
     fn SetEvent(h: isize) -> i32;
     fn WaitForSingleObject(h: isize, ms: u32) -> u32;
+    fn CloseHandle(h: isize) -> i32;
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -247,34 +248,63 @@ fn wide(s: &str) -> Vec<u16> {
 const MUTEX_NAME: &str = "Local\\Inglorious.Instance";
 const SHOW_EVENT: &str = "Local\\Inglorious.Show";
 
+struct OwnedHandle(isize);
+
+impl OwnedHandle {
+    fn raw(&self) -> isize {
+        self.0
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+pub struct InstanceHandles {
+    _mutex: OwnedHandle,
+    show_event: OwnedHandle,
+}
+
 /// Returns the "show window" event handle if we're the first instance.
 /// Otherwise wakes the running instance and returns `None`.
-pub fn claim_single_instance() -> Option<isize> {
+pub fn claim_single_instance() -> Option<InstanceHandles> {
     unsafe {
+        let event = CreateEventW(std::ptr::null(), 0, 0, wide(SHOW_EVENT).as_ptr());
+        if event == 0 {
+            return None;
+        }
+        let show_event = OwnedHandle(event);
         let m = CreateMutexW(std::ptr::null(), 0, wide(MUTEX_NAME).as_ptr());
-        if m != 0 && GetLastError() == 183 {
+        if m == 0 {
+            return None;
+        }
+        let mutex = OwnedHandle(m);
+        if GetLastError() == 183 {
             // ERROR_ALREADY_EXISTS
             let ev = OpenEventW(0x0002, 0, wide(SHOW_EVENT).as_ptr()); // EVENT_MODIFY_STATE
             if ev != 0 {
-                SetEvent(ev);
+                let event = OwnedHandle(ev);
+                SetEvent(event.raw());
             }
             return None;
         }
-        // the mutex handle is intentionally leaked: it lives as long as the process
-        Some(CreateEventW(std::ptr::null(), 0, 0, wide(SHOW_EVENT).as_ptr()))
+        Some(InstanceHandles { _mutex: mutex, show_event })
     }
 }
 
 /// Background thread: whenever another launch signals us, ask the UI to show itself.
-pub fn watch_show_requests<F>(event: isize, tx: Sender<TrayMsg>, wake: F)
+pub fn watch_show_requests<F>(handles: InstanceHandles, tx: Sender<TrayMsg>, wake: F)
 where
     F: Fn() + Send + Sync + 'static,
 {
-    if event == 0 {
-        return;
-    }
     std::thread::spawn(move || loop {
-        if unsafe { WaitForSingleObject(event, 0xFFFF_FFFF) } != 0 {
+        if unsafe { WaitForSingleObject(handles.show_event.raw(), 0xFFFF_FFFF) } != 0 {
             return;
         }
         let _ = tx.send(TrayMsg::Show);

@@ -229,6 +229,8 @@ pub enum Error {
     Timeout(u8),
     /// Bad argument from the caller.
     Invalid(String),
+    /// Could not persist fallback settings locally.
+    Storage(String),
 }
 
 impl Error {
@@ -264,6 +266,7 @@ impl fmt::Display for Error {
             Error::Unsupported => write!(f, "not supported by this mouse"),
             Error::Timeout(s) => write!(f, "no reply from mouse (last status 0x{s:02X})"),
             Error::Invalid(s) => write!(f, "{s}"),
+            Error::Storage(s) => write!(f, "couldn't save settings locally: {s}"),
         }
     }
 }
@@ -509,7 +512,7 @@ impl Remembered {
             match w.as_slice() {
                 ["current", v] => r.current = v.parse().unwrap_or(1).clamp(1, model.caps.profiles),
                 ["sleep", "never"] => r.sleep = None,
-                ["sleep", v] => r.sleep = v.parse().ok(),
+                ["sleep", v] => r.sleep = v.parse::<u16>().ok().map(|v| v.clamp(60, 0xFFFE)),
                 ["profile", n, active, lod, poll, debounce, stages @ ..] => {
                     let Some(p) = n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| r.profiles.get_mut(i)) else {
                         continue;
@@ -519,8 +522,10 @@ impl Remembered {
                         .take(model.caps.max_stages)
                         .filter_map(|s| {
                             let (d, c) = s.split_once(':')?;
-                            let c = u32::from_str_radix(c, 16).ok()?;
-                            Some(Stage { dpi: d.parse().ok()?, color: [(c >> 16) as u8, (c >> 8) as u8, c as u8] })
+                            let c = u32::from_str_radix(c, 16).ok().filter(|c| *c <= 0xFFFFFF)?;
+                            let dpi = d.parse::<u16>().ok()?
+                                .clamp(model.caps.dpi_min, model.caps.dpi_max);
+                            Some(Stage { dpi, color: [(c >> 16) as u8, (c >> 8) as u8, c as u8] })
                         })
                         .collect();
                     if st.is_empty() {
@@ -529,8 +534,10 @@ impl Remembered {
                     p.active = active.parse::<usize>().unwrap_or(0).min(st.len() - 1);
                     p.stages = st;
                     p.lod = lod.parse::<u8>().unwrap_or(1).min(1);
-                    p.polling = poll.parse().ok();
-                    p.debounce[0] = debounce.parse().unwrap_or(0);
+                    p.polling = poll.parse::<u16>().ok().filter(|v| model.caps.poll_rates.contains(v));
+                    if let Some((lo, hi, _)) = model.caps.debounce {
+                        p.debounce[0] = debounce.parse::<u8>().unwrap_or(lo).clamp(lo, hi);
+                    }
                 }
                 _ => {}
             }
@@ -538,8 +545,8 @@ impl Remembered {
         r
     }
 
-    fn save(&self, model: &Model) {
-        let Some(path) = Remembered::file(model) else { return };
+    fn save(&self, model: &Model) -> Result<()> {
+        let path = Remembered::file(model).ok_or_else(|| Error::Storage("cannot determine settings directory".into()))?;
         let mut s = format!("# Settings Inglorious last wrote to the {}\n", model.name);
         s += &format!("current {}\n", self.current);
         s += &match self.sleep {
@@ -563,13 +570,16 @@ impl Remembered {
             );
         }
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir).map_err(|e| Error::Storage(e.to_string()))?;
         }
         // Write a temp file and swap it in, so a crash mid-write can't leave a half file.
         let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, s).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        std::fs::write(&tmp, s).map_err(|e| Error::Storage(e.to_string()))?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
             let _ = std::fs::remove_file(&tmp);
+            return Err(Error::Storage(e.to_string()));
         }
+        Ok(())
     }
 }
 
@@ -802,7 +812,7 @@ impl Mouse {
                     continue;
                 }
                 last = inb[1];
-                let echo = inb[5] == cat && inb[6] == cmd;
+                let echo = inb[3] == dest && inb[5] == cat && inb[6] == cmd;
                 if self.debug {
                     eprintln!("<< {}", hex(&inb[..(8 + inb[4] as usize).min(REPORT_LEN)]));
                 }
@@ -836,18 +846,25 @@ impl Mouse {
     /// acknowledgement, so a missing echo isn't treated as a failure.
     fn wl_write(&self, cat: u8, cmd: u8, len: u8, data: &[u8]) -> Result<()> {
         match self.mouse(cat, cmd, len, data) {
-            Ok(_) | Err(Error::Timeout(_)) => Ok(()),
+            Ok(_) => Ok(()),
+            Err(Error::Timeout(status)) => {
+                if self.debug {
+                    eprintln!("Wireless write {cat:#04x}/{cmd:#04x} has no acknowledgement (last status {status:#04x}); treating as sent");
+                }
+                Ok(())
+            }
             Err(e) => Err(e),
         }
     }
 
     /// Update the remembered settings of a `Wireless` mouse and save them.
-    fn remember(&self, f: impl FnOnce(&mut Remembered)) {
+    fn remember(&self, f: impl FnOnce(&mut Remembered)) -> Result<()> {
         let mut r = self.remembered.borrow_mut();
         if let Some(r) = r.as_mut() {
             f(r);
-            r.save(self.model);
+            r.save(self.model)?;
         }
+        Ok(())
     }
 
     fn remembered(&self) -> Remembered {
@@ -1212,7 +1229,7 @@ impl Mouse {
                     let prof = &mut r.profiles[p as usize - 1];
                     prof.stages = stages.iter().zip(&dpis).map(|(s, d)| Stage { dpi: *d, color: s.color }).collect();
                     prof.active = prof.active.min(stages.len() - 1);
-                });
+                })?;
                 Ok(())
             }
         }
@@ -1241,7 +1258,7 @@ impl Mouse {
             for (s, n) in r.profiles[p as usize - 1].stages.iter_mut().zip(stages) {
                 s.color = n.color;
             }
-        });
+        })?;
         Ok(())
     }
 
@@ -1266,7 +1283,7 @@ impl Mouse {
                 self.remember(|r| {
                     let prof = &mut r.profiles[p as usize - 1];
                     prof.active = index.min(prof.stages.len().max(1) - 1);
-                });
+                })?;
                 Ok(())
             }
         }
@@ -1293,7 +1310,7 @@ impl Mouse {
             Protocol::Wireless => {
                 let v = poll_to_hid(hz).ok_or(Error::Unsupported)?;
                 self.wl_write(1, 0x00, 1, &[v])?;
-                self.remember(|r| r.profiles.iter_mut().for_each(|x| x.polling = Some(hz)));
+                self.remember(|r| r.profiles.iter_mut().for_each(|x| x.polling = Some(hz)))?;
                 Ok(())
             }
         }
@@ -1314,7 +1331,7 @@ impl Mouse {
             Protocol::Pro => self.mouse(1, 0x0B, 2, &[p, lod]).map(drop),
             Protocol::Wireless => {
                 self.wl_write(1, 0x07, 1, &[lod])?; // 0 = 1 mm, 1 = 2 mm
-                self.remember(|r| r.profiles.iter_mut().for_each(|x| x.lod = lod));
+                self.remember(|r| r.profiles.iter_mut().for_each(|x| x.lod = lod))?;
                 Ok(())
             }
         }
@@ -1343,7 +1360,7 @@ impl Mouse {
             Protocol::Pro => self.mouse(0, 0x08, 7, &[p, ms, 0, 0, 0, 0, 0]).map(drop),
             Protocol::Wireless => {
                 self.wl_write(0, 0x08, 1, &[p, ms])?;
-                self.remember(|r| r.profiles[p as usize - 1].debounce[0] = ms);
+                self.remember(|r| r.profiles[p as usize - 1].debounce[0] = ms)?;
                 Ok(())
             }
         }
@@ -1357,7 +1374,7 @@ impl Mouse {
             Protocol::Pro => self.mouse(0, 0x05, 1, &[p]).map(drop),
             Protocol::Wireless => {
                 self.wl_write(0, 0x05, 1, &[p])?;
-                self.remember(|r| r.current = p);
+                self.remember(|r| r.current = p)?;
                 Ok(())
             }
         }
@@ -1373,7 +1390,7 @@ impl Mouse {
             return self.mouse(0, 0x07, 2, &v).map(drop);
         }
         self.wl_write(0, 0x07, 2, &v)?;
-        self.remember(|r| r.sleep = secs.map(|s| s.clamp(60, 0xFFFE)));
+        self.remember(|r| r.sleep = secs.map(|s| s.clamp(60, 0xFFFE)))?;
         Ok(())
     }
 
@@ -1528,7 +1545,7 @@ mod tests {
         r.profiles[1].stages = vec![Stage { dpi: 1234, color: [0xAB, 0xCD, 0xEF] }, Stage { dpi: 5000, color: [0, 0, 0] }];
         r.profiles[1].active = 1;
         r.profiles[1].polling = Some(500);
-        r.save(model);
+        r.save(model).expect("remembered settings should be saved");
         let l = Remembered::load(model);
         assert_eq!(l.current, 2);
         assert_eq!(l.sleep, None);

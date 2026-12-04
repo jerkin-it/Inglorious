@@ -8,7 +8,7 @@ slint::include_modules!();
 use inglorious::*;
 use slint::{CloseRequestResponse, Color, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, VecModel};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tray::TrayMsg;
 
@@ -231,8 +231,38 @@ struct AppState {
     autostart: bool,
 }
 
-// Safety: `AppState` is only accessed on the main Slint UI thread inside `Arc<Mutex<AppState>>`,
-// and `tray::Tray` is never sent across threads at runtime (just captured by `invoke_from_event_loop` closures).
+struct PoisonSafeMutex<T> {
+    inner: StdMutex<T>,
+}
+
+struct SafeLockResult<'a, T> {
+    guard: MutexGuard<'a, T>,
+}
+
+impl<'a, T> SafeLockResult<'a, T> {
+    fn unwrap(self) -> MutexGuard<'a, T> {
+        self.guard
+    }
+}
+
+impl<T> PoisonSafeMutex<T> {
+    fn new(value: T) -> Self {
+        Self { inner: StdMutex::new(value) }
+    }
+
+    fn lock(&self) -> SafeLockResult<'_, T> {
+        SafeLockResult {
+            guard: match self.inner.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            },
+        }
+    }
+}
+
+// Safety: AppState contains the tray and is therefore Send only so Slint can deliver
+// closures to the UI thread. All AppState access occurs on that UI thread while holding
+// the mutex; worker threads communicate only through channels and never touch this type.
 unsafe impl Send for AppState {}
 
 impl AppState {
@@ -241,7 +271,6 @@ impl AppState {
         let Some(s) = p.stages.get(p.active) else { return ACCENT_RGB };
         if luminance(s.color) < 0.06 { ACCENT_RGB } else { s.color }
     }
-
     fn set_status(&mut self, msg: String, color: [u8; 3]) {
         self.status = Some((msg, color, Instant::now()));
     }
@@ -616,7 +645,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let start_hidden = args.iter().any(|a| a == "--tray" || a == "--minimized");
 
     // Already running? Bring that window forward instead of opening a second copy.
-    let Some(show_event) = tray::claim_single_instance() else { return Ok(()) };
+    let Some(instance_handles) = tray::claim_single_instance() else { return Ok(()) };
 
     let ui = AppWindow::new()?;
 
@@ -633,7 +662,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let (tray_tx, tray_rx) = mpsc::channel();
 
     // Shared state accessed on the Slint UI thread
-    let state = Arc::new(Mutex::new(AppState {
+    let state = Arc::new(PoisonSafeMutex::new(AppState {
         tx,
         rx,
         snap: None,
@@ -693,7 +722,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
 
     // Start tray & single-instance watcher & worker thread
-    tray::watch_show_requests(show_event, tray_tx.clone(), make_wake.clone());
+    tray::watch_show_requests(instance_handles, tray_tx.clone(), make_wake.clone());
     let tray_handle = tray::Tray::new(tray_tx, make_wake.clone(), autostart);
     let has_tray = tray_handle.is_some();
     let visible = !start_hidden || !has_tray;
