@@ -97,3 +97,28 @@ data. Set `INGLORIOUS_DEBUG=1` to print every packet in both directions:
 << 00 a1 00 02 02 00 83 00 61 00
 00 61          <- not charging, 97 %
 ```
+
+## Model I, wired (`22D4:1503`)
+
+Interface 1, usage page `0xFF01`, usage 2. Feature reports `0xA1` (64 bytes, commands) and
+`0xA0` (1041 bytes, profiles); lengths include the report ID. After each write, GET the answer:
+byte 1 is the status (1 = done, 3/4 = busy). Layout from the OpenMouse project's hardware captures.
+
+| Command | Bytes |
+|---|---|
+| Active profile | `A1 0B 03`; answer byte 16 = 1..3 |
+| Read profile | `A1 0B 07`, profile at byte 5; 1041-byte answer |
+| Write performance | `A0 0D 1F`, profile at 5; bytes 16-45 = stored bytes 17-46, then six `R G B 01 stage` records from byte 50 |
+
+Stored profile: 17 polling (8/4/2/1 = 125..1000 Hz), 18 debounce ms, 19 angle snap, 20 lift-off
+(mm - 1), 21 stage count, 22 active stage (1-based), 23.. six little-endian X/Y DPI pairs,
+48.. six RGB colours.
+
+## Model I 2 Wired (`320F:831A`)
+
+Usage page `0xFF01`, usage 1. One 264-byte feature report, ID 7. Write-only. From Glorious CORE.
+
+| Command | Bytes |
+|---|---|
+| Select profile | `07 01 profile` |
+| Write performance | `07 04 profile`, then from byte 3: active stage (1-based), stage count, lift-off mm, debounce ms, polling (1..4 = 125..1000 Hz), motion sync; from data offset 13, 8 bytes per stage: DPI / 50 (big-endian), R, G, B |

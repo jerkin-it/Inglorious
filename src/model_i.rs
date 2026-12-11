@@ -1,0 +1,272 @@
+//! Model I (wired) and Model I 2 Wired. Both write a profile's performance settings in one
+//! packet, so [`Mouse::edit_profile`] is read, change, write. See docs/PROTOCOL.md.
+
+use super::*;
+
+// ---- Model I: numbered feature reports 0xA1 (commands) and 0xA0 (profiles) ----
+
+const CMD_ID: u8 = 0xA1;
+const CMD_LEN: usize = 64;
+const BULK_ID: u8 = 0xA0;
+const BULK_LEN: usize = 1041;
+const I_OK: u8 = 1;
+
+// offsets in the stored profile (answer to A1 0B 07)
+const P_PROFILE: usize = 16;
+const P_POLL: usize = 17;
+const P_DEBOUNCE: usize = 18;
+const P_LOD: usize = 20;
+const P_COUNT: usize = 21;
+const P_ACTIVE: usize = 22;
+const P_DPI: usize = 23;
+const P_COLOR: usize = 48;
+const I_STAGES: usize = 6;
+
+fn command(op: u8, profile: u8) -> [u8; CMD_LEN] {
+    let mut out = [0u8; CMD_LEN];
+    out[0] = CMD_ID;
+    out[1] = 0x0B;
+    out[2] = op;
+    out[5] = profile;
+    out
+}
+
+/// Send a report and read the answer. A busy answer is read again, never resent.
+fn exchange(dev: &HidDevice, out: &[u8], reply_id: u8, debug: bool) -> Result<Vec<u8>> {
+    if debug {
+        eprintln!(">> {}", hex(&out[..64]));
+    }
+    dev.send_feature_report(out).map_err(hid_err)?;
+    let mut buf = vec![0u8; if reply_id == BULK_ID { BULK_LEN } else { CMD_LEN }];
+    let mut status = 0;
+    for _ in 0..5 {
+        sleep(Duration::from_millis(80));
+        buf[0] = reply_id;
+        let n = dev.get_feature_report(&mut buf).map_err(hid_err)?;
+        if debug {
+            eprintln!("<< {}", hex(&buf[..n.min(81)]));
+        }
+        status = buf[1];
+        if status != 3 && status != 4 {
+            break;
+        }
+    }
+    match status {
+        I_OK => Ok(buf),
+        3 | 4 => Err(Error::Timeout(status)),
+        s => Err(Error::Rejected(s)),
+    }
+}
+
+/// The active profile's stored block. The mouse only reports the one it's running.
+fn read_stored(dev: &HidDevice, debug: bool) -> Result<Vec<u8>> {
+    let number = exchange(dev, &command(0x03, 0), CMD_ID, debug)?[P_PROFILE];
+    exchange(dev, &command(0x07, number), BULK_ID, debug)
+}
+
+/// Rejects anything outside the layout seen on hardware, so it's never edited by guesswork.
+fn decode(raw: &[u8]) -> Result<Profile> {
+    let count = raw[P_COUNT] as usize;
+    let active = raw[P_ACTIVE] as usize;
+    let known = (1..=3).contains(&raw[P_PROFILE])
+        && matches!(raw[P_POLL], 1 | 2 | 4 | 8)
+        && raw[P_DEBOUNCE] <= 16
+        && raw[P_LOD] <= 1
+        && (1..=I_STAGES).contains(&count)
+        && active <= count;
+    if !known {
+        return Err(Error::Invalid("the mouse's stored profile has an unknown layout".into()));
+    }
+    let stages = (0..count)
+        .map(|i| {
+            let (d, c) = (P_DPI + i * 4, P_COLOR + i * 3);
+            Stage { dpi: u16::from_le_bytes([raw[d], raw[d + 1]]), color: [raw[c], raw[c + 1], raw[c + 2]] }
+        })
+        .collect();
+    Ok(Profile {
+        stages,
+        active: active.max(1) - 1,
+        lod: raw[P_LOD],
+        motion_sync: false,
+        polling: hid_to_poll(raw[P_POLL]),
+        debounce: [raw[P_DEBOUNCE], 0, 0, 0, 0, 0],
+    })
+}
+
+/// Build the combined performance write (A0 0D 1F) from the stored block and the new settings.
+fn performance_frame(stored: &[u8], p: &Profile) -> Vec<u8> {
+    let mut s = stored.to_vec();
+    if let Some(v) = p.polling.and_then(poll_to_hid) {
+        s[P_POLL] = v;
+    }
+    s[P_DEBOUNCE] = p.debounce[0];
+    s[P_LOD] = p.lod.min(1);
+    s[P_COUNT] = p.stages.len() as u8;
+    s[P_ACTIVE] = p.active as u8 + 1;
+    for (i, st) in p.stages.iter().take(I_STAGES).enumerate() {
+        let d = P_DPI + i * 4;
+        // an unchanged stage keeps its separate X/Y values
+        if u16::from_le_bytes([s[d], s[d + 1]]) != st.dpi {
+            let v = st.dpi.to_le_bytes();
+            s[d..d + 4].copy_from_slice(&[v[0], v[1], v[0], v[1]]);
+        }
+        s[P_COLOR + i * 3..P_COLOR + i * 3 + 3].copy_from_slice(&st.color);
+    }
+    let mut out = vec![0u8; BULK_LEN];
+    out[0] = BULK_ID;
+    out[1] = 0x0D;
+    out[2] = 0x1F;
+    out[5] = s[P_PROFILE];
+    // polling, debounce, angle, lift-off, count, active and six X/Y pairs
+    out[16..46].copy_from_slice(&s[P_POLL..P_DPI + I_STAGES * 4]);
+    for i in 0..I_STAGES {
+        let o = 50 + i * 5;
+        out[o..o + 3].copy_from_slice(&s[P_COLOR + i * 3..P_COLOR + i * 3 + 3]);
+        out[o + 3..o + 5].copy_from_slice(&[1, i as u8 + 1]);
+    }
+    out
+}
+
+// ---- Model I 2 Wired: one 264-byte feature report (ID 7), write-only ----------
+
+const I2_LEN: usize = 264;
+
+fn i2_report(cmd: u8, profile: u8) -> [u8; I2_LEN] {
+    let mut out = [0u8; I2_LEN];
+    out[..3].copy_from_slice(&[7, cmd, profile]);
+    out
+}
+
+fn i2_performance(profile: u8, p: &Profile) -> [u8; I2_LEN] {
+    let mut out = i2_report(0x04, profile);
+    let data = &mut out[3..];
+    data[0] = p.active as u8 + 1;
+    data[1] = p.stages.len() as u8;
+    data[2] = p.lod.min(1) + 1; // mm
+    data[3] = p.debounce[0];
+    data[4] = p.polling.and_then(sino_poll_to_raw).unwrap_or(4);
+    for (i, s) in p.stages.iter().take(I_STAGES).enumerate() {
+        let o = 13 + i * 8;
+        data[o..o + 2].copy_from_slice(&(s.dpi / 50).to_be_bytes());
+        data[o + 2..o + 5].copy_from_slice(&s.color);
+    }
+    out
+}
+
+// ---- Mouse -------------------------------------------------------------------
+
+impl Mouse {
+    /// Open a Model I or Model I 2 Wired.
+    pub(crate) fn open_whole_profile(api: &HidApi, model: &'static Model, link: Link, group: &[&Candidate], debug: bool) -> Result<Mouse> {
+        let mut last = Error::NotFound;
+        for c in group {
+            match api.open_path(&c.path) {
+                Ok(dev) => {
+                    let m = Mouse::new(Io::Packet(dev), model, link, debug);
+                    if model.protocol == Protocol::ModelI2 {
+                        *m.remembered.borrow_mut() = Some(Remembered::load(model));
+                    }
+                    return Ok(m);
+                }
+                Err(e) => last = hid_err(e),
+            }
+        }
+        Err(last)
+    }
+
+    pub(crate) fn read_whole_profile(&self, p: u8) -> Result<Profile> {
+        if self.model.protocol == Protocol::ModelI2 {
+            return Ok(self.remembered().profiles[p as usize - 1].clone());
+        }
+        decode(&read_stored(self.packet()?, self.debug)?)
+    }
+
+    fn write_whole_profile(&self, p: u8, new: &Profile) -> Result<()> {
+        self.check_stages(&new.stages)?;
+        if new.active >= new.stages.len() {
+            return Err(Error::Invalid("stage out of range".into()));
+        }
+        let dev = self.packet()?;
+        if self.model.protocol == Protocol::ModelI2 {
+            dev.send_feature_report(&i2_performance(p, new)).map_err(hid_err)?;
+            sleep(Duration::from_millis(150));
+            return self.remember(|r| r.profiles[p as usize - 1] = new.clone());
+        }
+        let frame = performance_frame(&read_stored(dev, self.debug)?, new);
+        // About one write in thirty is acknowledged but leaves the profile reading blank;
+        // sending it again fixes that. Every value is absolute, so resending is safe.
+        let mut last = Error::Timeout(0);
+        for _ in 0..3 {
+            let sent = exchange(dev, &frame, BULK_ID, self.debug);
+            sleep(Duration::from_millis(100));
+            let stored = read_stored(dev, self.debug)?;
+            if stored[P_POLL..P_ACTIVE + 1] == frame[16..22] && stored[P_DPI..P_DPI + I_STAGES * 4] == frame[22..46] {
+                return Ok(());
+            }
+            last = sent.err().unwrap_or_else(|| Error::Invalid("the mouse didn't store the change".into()));
+            sleep(Duration::from_millis(500));
+        }
+        Err(last)
+    }
+
+    /// Read profile `p`, change it and write it back in one packet.
+    pub(crate) fn edit_profile(&self, p: u8, f: impl FnOnce(&mut Profile)) -> Result<()> {
+        let mut prof = self.read_whole_profile(p)?;
+        f(&mut prof);
+        self.write_whole_profile(p, &prof)
+    }
+
+    pub(crate) fn i2_set_profile(&self, p: u8) -> Result<()> {
+        self.packet()?.send_feature_report(&i2_report(0x01, p)).map_err(hid_err)?;
+        sleep(Duration::from_millis(50));
+        self.remember(|r| r.current = p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Start of profile 1 as read from a real Model I (OpenMouse capture "dpi-before").
+    fn captured() -> Vec<u8> {
+        let head = "a001000000000000000000000000000001010000000402900190012003200340064006800c800c000001030000788500ffff000000ffff000000ff";
+        let mut v: Vec<u8> = (0..head.len()).step_by(2).map(|i| u8::from_str_radix(&head[i..i + 2], 16).unwrap()).collect();
+        v.resize(BULK_LEN, 0);
+        v
+    }
+
+    #[test]
+    fn model_i_round_trip() {
+        let raw = captured();
+        let mut p = decode(&raw).unwrap();
+        assert_eq!(p.stages.iter().map(|s| s.dpi).collect::<Vec<_>>(), [400, 800, 1600, 3200]);
+        assert_eq!((p.active, p.polling), (1, Some(1000)));
+
+        let same = performance_frame(&raw, &p);
+        assert_eq!(same[16..46], raw[17..47]);
+        assert_eq!(same[..6], [0xA0, 0x0D, 0x1F, 0, 0, 1]);
+
+        p.stages[0].dpi = 450;
+        p.polling = Some(500);
+        let out = performance_frame(&raw, &p);
+        assert_eq!(out[16], 2);
+        assert_eq!(out[22..26], [0xC2, 0x01, 0xC2, 0x01]);
+        assert_eq!(out[50..55], [raw[48], raw[49], raw[50], 1, 1]);
+    }
+
+    #[test]
+    fn model_i2_packet() {
+        let p = Profile {
+            stages: vec![Stage { dpi: 400, color: [1, 2, 3] }, Stage { dpi: 26000, color: [4, 5, 6] }],
+            active: 1,
+            lod: 1,
+            motion_sync: false,
+            polling: Some(500),
+            debounce: [4, 0, 0, 0, 0, 0],
+        };
+        let out = i2_performance(2, &p);
+        assert_eq!(out[..8], [7, 4, 2, 2, 2, 2, 4, 3]);
+        assert_eq!(out[16..21], [0, 8, 1, 2, 3]);
+        assert_eq!(out[24..29], [0x02, 0x08, 4, 5, 6]);
+    }
+}

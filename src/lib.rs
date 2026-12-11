@@ -1,6 +1,6 @@
 //! Protocol library for Glorious mice.
 //!
-//! Three protocol families are supported. Each [`Model`] in [`MODELS`] names the one it uses.
+//! Five protocol families are supported. Each [`Model`] in [`MODELS`] names the one it uses.
 //!
 //! * [`Protocol::Pro`]: Model D2 Pro Wireless (Sinowealth-based "MouseV2Pro" family).
 //!   Reverse-engineered from Glorious CORE (`resources/app.asar` -> `MouseV2ProDeviceHandler`)
@@ -13,6 +13,7 @@
 //! * [`Protocol::Sinowealth`]: first-generation wired Model D and Model O/O-. One 520-byte
 //!   configuration feature report holds every setting. Layout from `gloriousctl`
 //!   (github.com/enkore/gloriousctl) and libratbag's `driver-sinowealth.c`.
+//! * [`Protocol::ModelI`] and [`Protocol::ModelI2`]: wired Model I and Model I 2 (`model_i.rs`).
 //!
 //! `Pro` and `Wireless` exchange 65-byte HID *feature reports* (report ID 0) with the
 //! vendor collection, followed by a GET of the same report to collect the reply:
@@ -32,6 +33,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::Duration;
+
+mod model_i;
 
 pub const VID: u16 = 0x258A;
 pub const PID_DONGLE: u16 = 0x2034;
@@ -77,6 +80,17 @@ pub enum Protocol {
     Wireless,
     /// First-generation wired Model D / Model O / O-.
     Sinowealth,
+    /// Original wired Model I.
+    ModelI,
+    /// Model I 2 Wired (write-only).
+    ModelI2,
+}
+
+impl Protocol {
+    /// Performance settings are written as one packet per profile.
+    fn whole_profile(self) -> bool {
+        matches!(self, Protocol::ModelI | Protocol::ModelI2)
+    }
 }
 
 /// What a mouse can do. The GUI and CLI only offer what's listed here.
@@ -173,7 +187,41 @@ pub static MODELS: &[Model] = &[
         protocol: Protocol::Sinowealth,
         caps: SINO_CAPS,
     },
+    Model {
+        name: "Model I",
+        vid: 0x22D4,
+        pid_wired: 0x1503,
+        pid_dongle: None,
+        protocol: Protocol::ModelI,
+        caps: MODEL_I_CAPS,
+    },
+    Model {
+        name: "Model I 2",
+        vid: 0x320F,
+        pid_wired: 0x831A,
+        pid_dongle: None,
+        protocol: Protocol::ModelI2,
+        caps: Caps { profiles: 3, dpi_max: 26000, readback: false, ..MODEL_I_CAPS },
+    },
 ];
+
+/// The Model I only reports the profile it's running, so only that one is offered.
+const MODEL_I_CAPS: Caps = Caps {
+    profiles: 1,
+    max_stages: 6,
+    dpi_min: 100,
+    dpi_max: 19000,
+    dpi_step: 50,
+    poll_rates: &POLL_RATES,
+    global_performance: false,
+    lod: true,
+    lod_labels: ["1 mm", "2 mm"],
+    motion_sync: false,
+    debounce: Some((0, 16, 2)),
+    sleep: false,
+    battery: false,
+    readback: true,
+};
 
 const WIRELESS_CAPS: Caps = Caps {
     profiles: 3,
@@ -642,6 +690,8 @@ impl Mouse {
                     Protocol::Wireless if d.interface_number() == 2 => if vendor_page { 0 } else { 1 },
                     Protocol::Wireless if d.interface_number() == 1 && vendor_page => 2,
                     Protocol::Sinowealth if d.interface_number() == 1 => if vendor_page { 0 } else { 1 },
+                    Protocol::ModelI if d.usage_page() == 0xFF01 && d.usage() == 2 => 0,
+                    Protocol::ModelI2 if d.usage_page() == 0xFF01 && d.usage() == 1 => 0,
                     _ => continue,
                 };
                 cands.push(Candidate { model, link, path: d.path().to_owned(), rank });
@@ -731,6 +781,7 @@ impl Mouse {
                 Err(last)
             }
             Protocol::Sinowealth => Mouse::open_sino(api, model, link, group, debug),
+            Protocol::ModelI | Protocol::ModelI2 => Mouse::open_whole_profile(api, model, link, group, debug),
         }
     }
 
@@ -1010,6 +1061,7 @@ impl Mouse {
                 let r = sino_query(cmd, SINO_CMD_FIRMWARE, 0, self.debug)?;
                 Ok(r[2..6].iter().filter(|b| b.is_ascii_graphic()).map(|&b| b as char).collect())
             }
+            Protocol::ModelI | Protocol::ModelI2 => Ok("?".into()),
             _ => self.fw_version(DEST_MOUSE),
         }
     }
@@ -1038,7 +1090,8 @@ impl Mouse {
     pub fn current_profile(&self) -> Result<u8> {
         let n = self.caps().profiles;
         match self.model.protocol {
-            Protocol::Sinowealth => Ok(1),
+            Protocol::Sinowealth | Protocol::ModelI => Ok(1),
+            Protocol::ModelI2 => Ok(self.remembered().current),
             Protocol::Pro => {
                 let r = self.mouse(0, 0x85, 1, &[])?;
                 Self::need(&r, 1)?;
@@ -1060,7 +1113,7 @@ impl Mouse {
             Ok(if v == 0xFFFF { None } else { Some(v) })
         };
         match self.model.protocol {
-            Protocol::Sinowealth => Ok(None),
+            Protocol::Sinowealth | Protocol::ModelI | Protocol::ModelI2 => Ok(None),
             Protocol::Pro => read(),
             Protocol::Wireless => match read() {
                 Err(Error::MouseAsleep) => Err(Error::MouseAsleep),
@@ -1076,6 +1129,7 @@ impl Mouse {
             Protocol::Pro => self.read_profile_pro(p),
             Protocol::Sinowealth => Ok(self.sino_profile(&self.sino_read_config()?)),
             Protocol::Wireless => self.read_profile_wireless(p),
+            Protocol::ModelI | Protocol::ModelI2 => self.read_whole_profile(p),
         }
     }
 
@@ -1204,6 +1258,10 @@ impl Mouse {
             .map(|s| (((s.dpi as u32 + step / 2) / step * step) as u16).clamp(caps.dpi_min, caps.dpi_max))
             .collect();
         match self.model.protocol {
+            Protocol::ModelI | Protocol::ModelI2 => self.edit_profile(p, |x| {
+                x.stages = stages.iter().zip(&dpis).map(|(s, d)| Stage { dpi: *d, color: s.color }).collect();
+                x.active = x.active.min(stages.len() - 1);
+            }),
             Protocol::Sinowealth => self.sino_edit(|raw| {
                 let active = ((raw[SO_STAGES] >> 4) as usize).max(1) - 1;
                 let mut st = self.sino_stages(raw);
@@ -1245,6 +1303,9 @@ impl Mouse {
                 Ok(())
             });
         }
+        if self.model.protocol.whole_profile() {
+            return self.edit_profile(p, |x| x.stages.iter_mut().zip(stages).for_each(|(s, n)| s.color = n.color));
+        }
         let mut data = vec![0u8; 1 + 3 * MAX_STAGES];
         data[0] = p;
         for (i, s) in stages.iter().take(MAX_STAGES).enumerate() {
@@ -1269,6 +1330,7 @@ impl Mouse {
             return Err(Error::Invalid("stage out of range".into()));
         }
         match self.model.protocol {
+            Protocol::ModelI | Protocol::ModelI2 => self.edit_profile(p, |x| x.active = index),
             Protocol::Sinowealth => self.sino_edit(|raw| {
                 let n = (raw[SO_STAGES] & 0x0F).max(1) as usize;
                 if index >= n {
@@ -1297,6 +1359,7 @@ impl Mouse {
             return Err(Error::Invalid(format!("polling rate must be one of {:?}", caps.poll_rates)));
         }
         match self.model.protocol {
+            Protocol::ModelI | Protocol::ModelI2 => self.edit_profile(p, |x| x.polling = Some(hz)),
             Protocol::Sinowealth => self.sino_edit(|raw| {
                 let v = sino_poll_to_raw(hz).ok_or(Error::Unsupported)?;
                 raw[SO_RATE] = (raw[SO_RATE] & 0xF0) | v;
@@ -1324,6 +1387,7 @@ impl Mouse {
         }
         let lod = lod.min(1);
         match self.model.protocol {
+            Protocol::ModelI | Protocol::ModelI2 => self.edit_profile(p, |x| x.lod = lod),
             Protocol::Sinowealth => self.sino_edit(|raw| {
                 raw[SO_LOD] = lod + 1; // 1 = 2 mm, 2 = 3 mm
                 Ok(())
@@ -1353,6 +1417,7 @@ impl Mouse {
             return Err(Error::Invalid(format!("debounce must be {lo}..={hi} ms")));
         }
         match self.model.protocol {
+            Protocol::ModelI | Protocol::ModelI2 => self.edit_profile(p, |x| x.debounce[0] = ms),
             Protocol::Sinowealth => {
                 let (cmd, _, _) = self.sino()?;
                 sino_send(cmd, SINO_CMD_DEBOUNCE, ms / 2, self.debug)
@@ -1370,7 +1435,8 @@ impl Mouse {
     pub fn set_profile(&self, p: u8) -> Result<()> {
         self.check_profile(p)?;
         match self.model.protocol {
-            Protocol::Sinowealth => Ok(()),
+            Protocol::Sinowealth | Protocol::ModelI => Ok(()),
+            Protocol::ModelI2 => self.i2_set_profile(p),
             Protocol::Pro => self.mouse(0, 0x05, 1, &[p]).map(drop),
             Protocol::Wireless => {
                 self.wl_write(0, 0x05, 1, &[p])?;
@@ -1399,6 +1465,10 @@ impl Mouse {
         self.check_profile(p)?;
         self.check_stages(&new.stages)?;
         let caps = self.caps();
+
+        if self.model.protocol.whole_profile() {
+            return if new == old { Ok(()) } else { self.edit_profile(p, |x| *x = new.clone()) };
+        }
 
         if self.model.protocol == Protocol::Sinowealth {
             // Everything except debounce lives in one report: write it once.
