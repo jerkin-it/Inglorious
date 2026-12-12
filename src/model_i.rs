@@ -153,6 +153,52 @@ fn i2_performance(profile: u8, p: &Profile) -> [u8; I2_LEN] {
     out
 }
 
+// ---- Model I 2 Wireless: 64-byte feature reports (ID 3), write-only ------------
+
+const I2W_LEN: usize = 64;
+
+/// Switch profile. The cable and the dongle use different command bytes.
+fn i2w_select(link: Link, profile: u8) -> [u8; I2W_LEN] {
+    let mut out = [0u8; I2W_LEN];
+    out[..4].copy_from_slice(&[3, 1, if link == Link::Wireless { 251 } else { 250 }, profile]);
+    out
+}
+
+/// Performance settings: one frame on the cable, four short frames through the dongle.
+fn i2w_performance(link: Link, profile: u8, p: &Profile) -> Vec<[u8; I2W_LEN]> {
+    let wired = link == Link::Wired;
+    let mut data = [0u8; 60];
+    data[0] = p.active as u8; // 0-based, as Glorious CORE sends it
+    data[1] = p.stages.len() as u8;
+    data[2] = p.lod.min(1) + 1; // mm
+    data[3] = p.debounce[0];
+    data[4] = p.polling.and_then(sino_poll_to_raw).unwrap_or(4);
+    let (first, step) = if wired { (12, 8) } else { (6, 5) };
+    for (i, s) in p.stages.iter().take(I_STAGES).enumerate() {
+        let o = first + i * step;
+        data[o..o + 2].copy_from_slice(&(s.dpi / 50).to_le_bytes());
+        data[o + 2..o + 5].copy_from_slice(&s.color);
+    }
+    if wired {
+        let mut out = [0u8; I2W_LEN];
+        out[..4].copy_from_slice(&[3, 4, 250, profile]);
+        out[4..].copy_from_slice(&data);
+        return vec![out];
+    }
+    // 11 data bytes in the first frame, then 10 in each of the next three
+    let ranges = [(0, 11), (11, 21), (21, 31), (31, 41)];
+    ranges
+        .iter()
+        .enumerate()
+        .map(|(i, &(a, b))| {
+            let mut out = [0u8; I2W_LEN];
+            out[..5].copy_from_slice(&[3, 4, 251, i as u8, profile]);
+            out[5..5 + b - a].copy_from_slice(&data[a..b]);
+            out
+        })
+        .collect()
+}
+
 // ---- Mouse -------------------------------------------------------------------
 
 impl Mouse {
@@ -163,7 +209,7 @@ impl Mouse {
             match api.open_path(&c.path) {
                 Ok(dev) => {
                     let m = Mouse::new(Io::Packet(dev), model, link, debug);
-                    if model.protocol == Protocol::ModelI2 {
+                    if matches!(model.protocol, Protocol::ModelI2 | Protocol::ModelI2Wireless) {
                         *m.remembered.borrow_mut() = Some(Remembered::load(model));
                     }
                     return Ok(m);
@@ -175,7 +221,7 @@ impl Mouse {
     }
 
     pub(crate) fn read_whole_profile(&self, p: u8) -> Result<Profile> {
-        if self.model.protocol == Protocol::ModelI2 {
+        if matches!(self.model.protocol, Protocol::ModelI2 | Protocol::ModelI2Wireless) {
             return Ok(self.remembered().profiles[p as usize - 1].clone());
         }
         decode(&read_stored(self.packet()?, self.debug)?)
@@ -187,10 +233,20 @@ impl Mouse {
             return Err(Error::Invalid("stage out of range".into()));
         }
         let dev = self.packet()?;
-        if self.model.protocol == Protocol::ModelI2 {
-            dev.send_feature_report(&i2_performance(p, new)).map_err(hid_err)?;
-            sleep(Duration::from_millis(150));
-            return self.remember(|r| r.profiles[p as usize - 1] = new.clone());
+        match self.model.protocol {
+            Protocol::ModelI2 => {
+                dev.send_feature_report(&i2_performance(p, new)).map_err(hid_err)?;
+                sleep(Duration::from_millis(150));
+                return self.remember(|r| r.profiles[p as usize - 1] = new.clone());
+            }
+            Protocol::ModelI2Wireless => {
+                for frame in i2w_performance(self.link, p, new) {
+                    dev.send_feature_report(&frame).map_err(hid_err)?;
+                    sleep(Duration::from_millis(150));
+                }
+                return self.remember(|r| r.profiles[p as usize - 1] = new.clone());
+            }
+            _ => {}
         }
         let frame = performance_frame(&read_stored(dev, self.debug)?, new);
         // About one write in thirty is acknowledged but leaves the profile reading blank;
@@ -217,8 +273,14 @@ impl Mouse {
     }
 
     pub(crate) fn i2_set_profile(&self, p: u8) -> Result<()> {
-        self.packet()?.send_feature_report(&i2_report(0x01, p)).map_err(hid_err)?;
-        sleep(Duration::from_millis(50));
+        let dev = self.packet()?;
+        if self.model.protocol == Protocol::ModelI2Wireless {
+            dev.send_feature_report(&i2w_select(self.link, p)).map_err(hid_err)?;
+            sleep(Duration::from_millis(150));
+        } else {
+            dev.send_feature_report(&i2_report(0x01, p)).map_err(hid_err)?;
+            sleep(Duration::from_millis(50));
+        }
         self.remember(|r| r.current = p)
     }
 }
@@ -268,5 +330,32 @@ mod tests {
         assert_eq!(out[..8], [7, 4, 2, 2, 2, 2, 4, 3]);
         assert_eq!(out[16..21], [0, 8, 1, 2, 3]);
         assert_eq!(out[24..29], [0x02, 0x08, 4, 5, 6]);
+    }
+
+    #[test]
+    fn model_i2_wireless_packets() {
+        let p = Profile {
+            stages: vec![Stage { dpi: 400, color: [1, 2, 3] }, Stage { dpi: 26000, color: [4, 5, 6] }],
+            active: 1,
+            lod: 1,
+            motion_sync: false,
+            polling: Some(500),
+            debounce: [4, 0, 0, 0, 0, 0],
+        };
+        let cable = i2w_performance(Link::Wired, 2, &p);
+        assert_eq!(cable.len(), 1);
+        assert_eq!(cable[0][..9], [3, 4, 250, 2, 1, 2, 2, 4, 3]);
+        assert_eq!(cable[0][16..21], [8, 0, 1, 2, 3]);
+        assert_eq!(cable[0][24..29], [0x08, 0x02, 4, 5, 6]);
+
+        let dongle = i2w_performance(Link::Wireless, 2, &p);
+        assert_eq!(dongle.len(), 4);
+        assert_eq!(dongle[0][..5], [3, 4, 251, 0, 2]);
+        assert_eq!(dongle[0][5..10], [1, 2, 2, 4, 3]);
+        assert_eq!(dongle[1][..5], [3, 4, 251, 1, 2]);
+        assert_eq!(dongle[0][11..16], [8, 0, 1, 2, 3]);
+        assert_eq!(dongle[1][5..10], [0x08, 0x02, 4, 5, 6]);
+        assert_eq!(i2w_select(Link::Wired, 3)[..4], [3, 1, 250, 3]);
+        assert_eq!(i2w_select(Link::Wireless, 3)[..4], [3, 1, 251, 3]);
     }
 }

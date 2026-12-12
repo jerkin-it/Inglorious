@@ -122,3 +122,18 @@ Usage page `0xFF01`, usage 1. One 264-byte feature report, ID 7. Write-only. Fro
 |---|---|
 | Select profile | `07 01 profile` |
 | Write performance | `07 04 profile`, then from byte 3: active stage (1-based), stage count, lift-off mm, debounce ms, polling (1..4 = 125..1000 Hz), motion sync; from data offset 13, 8 bytes per stage: DPI / 50 (big-endian), R, G, B |
+
+## Model I 2 Wireless (`093A:821A` cable, `093A:821D` dongle)
+
+Usage page `0xFF00`, usage 1. 64-byte feature reports, ID 3, write-only. From Glorious CORE's
+`MouseV2DeviceHandler` (Bluetooth, `821B`, uses 21-byte ID 5 reports and isn't supported).
+`P` is the profile (1-3). Frames are sent 150 ms apart.
+
+| Command | Cable | Dongle |
+|---|---|---|
+| Select profile | `03 01 FA P` | `03 01 FB P` |
+| Write performance | `03 04 FA P`, then 60 data bytes | four frames `03 04 FB i P`, `i` = 0..3, then data bytes 0-10, 11-20, 21-30, 31-40 |
+
+Data bytes: 0 active stage (0-based, as CORE sends it), 1 stage count, 2 lift-off mm, 3 debounce ms,
+4 polling (1..4 = 125..1000 Hz), 5 motion sync. Stages: cable from byte 12, dongle from byte 6; 8 bytes
+(cable) or 5 bytes (dongle) each: DPI / 50 (little-endian), R, G, B.
