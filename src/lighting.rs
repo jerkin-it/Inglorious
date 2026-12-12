@@ -91,6 +91,89 @@ impl Lighting {
     }
 }
 
+// ---- Model D / O wired (Sinowealth): lighting lives in the config block -----------
+
+/// Effects the wired Model D / O can show.
+pub(crate) static SINO_EFFECTS: [Effect; 5] = [Effect::Off, Effect::Glorious, Effect::Wave, Effect::Breathing, Effect::Solid];
+
+const S_EFFECT: usize = 0x35;
+const S_GLORIOUS: usize = 0x36;
+const S_SOLID: usize = 0x38;
+const S_SOLID_COLOR: usize = 0x39;
+const S_BREATHING_RANDOM: usize = 0x54;
+const S_WAVE: usize = 0x7C;
+const S_BREATHING: usize = 0x7D;
+const S_BREATHING_COLOR: usize = 0x7E;
+
+/// 0xFF in the effect byte means the mouse has no LEDs; the block must reach the last colour.
+pub(crate) fn sino_has_lighting(raw: &[u8], size: usize) -> bool {
+    size >= S_BREATHING_COLOR + 3 && raw.len() >= size && raw[S_EFFECT] != 0xFF
+}
+
+/// Brightness 1-4 and speed 1-3 share one byte (brightness high nibble).
+fn sino_params_offset(effect: Effect) -> usize {
+    match effect {
+        Effect::Solid => S_SOLID,
+        Effect::Wave => S_WAVE,
+        Effect::Breathing => S_BREATHING,
+        _ => S_GLORIOUS,
+    }
+}
+
+/// Colours are stored red, blue, green.
+fn sino_color(raw: &[u8], at: usize) -> [u8; 3] {
+    [raw[at], raw[at + 2], raw[at + 1]]
+}
+
+pub(crate) fn sino_decode(raw: &[u8]) -> Lighting {
+    let (effect, params_at) = match raw[S_EFFECT] {
+        1 => (Effect::Glorious, S_GLORIOUS),
+        2 => (Effect::Solid, S_SOLID),
+        5 => (Effect::Breathing, S_BREATHING_RANDOM),
+        9 => (Effect::Wave, S_WAVE),
+        0x0A => (Effect::Breathing, S_BREATHING),
+        _ => (Effect::Off, S_GLORIOUS),
+    };
+    let nib = raw[params_at];
+    let color = match effect {
+        Effect::Breathing => sino_color(raw, S_BREATHING_COLOR),
+        _ => sino_color(raw, S_SOLID_COLOR),
+    };
+    Lighting {
+        effect,
+        color,
+        speed: ((nib & 0x0F).clamp(1, 3) - 1) * 50,
+        brightness: (nib >> 4).clamp(1, 4) * 25,
+    }
+}
+
+pub(crate) fn sino_apply(raw: &mut [u8], l: &Lighting) -> Result<()> {
+    let hw = match l.effect {
+        Effect::Off => 0,
+        Effect::Glorious => 1,
+        Effect::Solid => 2,
+        Effect::Wave => 9,
+        Effect::Breathing => 0x0A,
+        _ => return Err(Error::Unsupported),
+    };
+    raw[S_EFFECT] = hw;
+    if hw == 0 {
+        return Ok(());
+    }
+    let bright = (l.brightness.min(100) as u16).div_ceil(25);
+    let speed = if l.effect == Effect::Solid { 0 } else { 1 + (l.speed.min(100) / 34).min(2) };
+    raw[sino_params_offset(l.effect)] = (bright.clamp(1, 4) as u8) << 4 | speed;
+    let at = match l.effect {
+        Effect::Solid => Some(S_SOLID_COLOR),
+        Effect::Breathing => Some(S_BREATHING_COLOR),
+        _ => None,
+    };
+    if let Some(at) = at {
+        raw[at..at + 3].copy_from_slice(&[l.color[0], l.color[2], l.color[1]]);
+    }
+    Ok(())
+}
+
 // ---- packets ---------------------------------------------------------------
 
 /// Model O Wireless: effect and colour, one packet per profile (cat 2, cmd 0).
@@ -174,7 +257,15 @@ fn i2w_effect(link: Link, profile: u8, l: &Lighting) -> Vec<[u8; 64]> {
 impl Mouse {
     /// The lighting Inglorious last wrote, or `None` if this mouse has no lighting setting.
     pub fn lighting(&self) -> Option<Lighting> {
-        self.caps().lighting.then(|| self.remembered().lighting)
+        if !self.caps().lighting {
+            return None;
+        }
+        match self.model.protocol {
+            Protocol::Sinowealth => return self.sino_read_config().ok().map(|raw| sino_decode(&raw)),
+            Protocol::ModelI => return self.model_i_light().ok().map(|(l, _)| l),
+            _ => {}
+        }
+        Some(self.remembered().lighting)
     }
 
     /// Write the lighting to every profile.
@@ -184,6 +275,11 @@ impl Mouse {
         }
         let l = l.clamped();
         match self.model.protocol {
+            Protocol::Sinowealth => return self.sino_edit(|raw| sino_apply(raw, &l)),
+            Protocol::ModelI => {
+                let (_, sleep) = self.model_i_light()?;
+                return self.model_i_write_light(&l, sleep);
+            }
             Protocol::Wireless => {
                 for p in 1..=self.caps().profiles {
                     let d = wl_effect(p, &l);
@@ -259,6 +355,31 @@ mod tests {
         assert_eq!(dongle[0][..6], [3, 2, 251, 0, 3, 4]);
         assert_eq!(dongle[0][6..14], [10, 20, 1, 10, 20, 1, 2, 3]);
         assert_eq!(dongle[1][..5], [3, 2, 251, 1, 3]);
+    }
+
+    #[test]
+    fn sino_lighting_round_trip() {
+        let mut raw = vec![0u8; 131];
+        raw[0x35] = 1;
+        raw[0x36] = 0x42; // glorious: brightness 4, speed 2
+        let l = sino_decode(&raw);
+        assert_eq!((l.effect, l.brightness, l.speed), (Effect::Glorious, 100, 50));
+
+        let new = Lighting { effect: Effect::Solid, color: [1, 2, 3], speed: 80, brightness: 50 };
+        sino_apply(&mut raw, &new).unwrap();
+        assert_eq!(raw[0x35], 2);
+        assert_eq!(raw[0x38], 0x20);
+        assert_eq!(raw[0x39..0x3C], [1, 3, 2]);
+        assert_eq!(sino_decode(&raw), Lighting { speed: 0, ..new });
+
+        let wave = Lighting { effect: Effect::Wave, speed: 100, brightness: 100, ..new };
+        sino_apply(&mut raw, &wave).unwrap();
+        assert_eq!((raw[0x35], raw[0x7C]), (9, 0x43));
+        let breathing = Lighting { effect: Effect::Breathing, ..new };
+        sino_apply(&mut raw, &breathing).unwrap();
+        assert_eq!((raw[0x35], raw[0x7D], raw[0x7E..0x81].to_vec()), (0x0A, 0x23, vec![1, 3, 2]));
+        assert!(sino_apply(&mut raw, &Lighting { effect: Effect::Rainbow, ..new }).is_err());
+        assert!(sino_has_lighting(&raw, 131) && !sino_has_lighting(&raw, 123));
     }
 
     #[test]

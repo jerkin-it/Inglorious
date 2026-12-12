@@ -22,7 +22,8 @@ and opens instantly.
   one-click presets and per-stage colours
 - **3 onboard profiles:** edit any of them and switch the active one
 - **Performance:** polling rate (125–1000 Hz), lift-off distance, motion sync, click debounce
-- **Lighting:** effect, colour, speed and brightness (Model O Wireless, O Classic Wireless, Model I 2 wired and wireless; other mice have no lighting setting yet). Written to all profiles
+- **Lighting:** effect, colour, speed and brightness (Model O Wireless, O Classic Wireless, Model I, Model I 2 wired and wireless, and the wired Model D / O with Off, Glorious, Wave, Breathing and Solid; other mice have no lighting setting yet). Written to all profiles
+- **Updates:** one check against the latest GitHub release at launch; tray menu → "Check for updates on launch" turns it off. It only offers the download page, nothing installs itself
 - **Device:** battery level and charging state, sleep timeout, firmware versions (Model I family: USB release number)
 - **Reads the real settings back from the mouse.** CORE only shows what it last sent.
 - **System tray:** close the window and it stays running in the tray. The tray menu switches profiles,
@@ -39,9 +40,9 @@ and opens instantly.
 | Model D2 Pro Wireless (1K), dongle and cable | ✅ Tested |
 | Model O Wireless (VID `258a`, PID `2022` dongle / `2011` cable) | 🧪 Added, hardware testing welcome (thanks [@sartorisjohn](https://github.com/sartorisjohn)) |
 | Model O Classic Wireless (VID `3794`, PID `a101` dongle / `a100` cable) | ✅ Confirmed (USB-C tested, dongle added — thanks [@rodncrr](https://github.com/rodncrr)) |
-| Model D, wired (VID `258a`, PID `0033`) | 🧪 Added, untested on hardware |
+| Model D, wired (VID `258a`, PID `0033`) | ✅ Confirmed on hardware |
 | Model O / O-, wired (VID `258a`, PID `0036`) | 🧪 Added, untested on hardware |
-| Model I, wired (VID `22d4`, PID `1503`) | 🧪 Added, untested on hardware. Edits the active profile only |
+| Model I, wired (VID `22d4`, PID `1503`) | 🧪 Added, untested on hardware. Edits the active profile only. "Sleep after" is the LED sleep timer |
 | Model I 2, wired (VID `320f`, PID `831a`) | 🧪 Added, untested on hardware. Can't report settings: the first change replaces the mouse's DPI, polling, debounce and lift-off with the values shown |
 | Model I 2 Wireless, cable and dongle (VID `093a`, PID `821a` cable / `821d` dongle) | 🧪 Added, untested on hardware. Same limits as the Model I 2 wired. Bluetooth isn't supported |
 | Model O 2 Pro, Series One/Two Pro and other "Pro Wireless" mice | ❓ Probably the same protocol, but not supported yet ([help wanted](#adding-another-mouse)) |

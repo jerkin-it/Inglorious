@@ -127,6 +127,53 @@ fn performance_frame(stored: &[u8], p: &Profile) -> Vec<u8> {
     out
 }
 
+// ---- Model I lighting: A1 0C, and the 45-byte block stored at 147 of the profile ----------
+
+const L_OFF: usize = 147;
+const L_LEN: usize = 45;
+
+/// Wire effect numbers (OpenMouse's reading of the vendor DLL), keyed like the other mice.
+const L_EFFECTS: [(Effect, u8); 9] = [
+    (Effect::Off, 0),
+    (Effect::Glorious, 16),
+    (Effect::Wave, 21),
+    (Effect::Breathing, 6),
+    (Effect::Solid, 1),
+    (Effect::Matrix, 4),
+    (Effect::Rainbow, 17),
+    (Effect::Heartbeat, 19),
+    (Effect::Digital, 2),
+];
+
+/// Lighting and LED sleep minutes (255 = never) from a stored profile.
+fn light_decode(raw: &[u8]) -> Option<(Lighting, u8)> {
+    let b = raw.get(L_OFF..L_OFF + L_LEN)?;
+    let effect = L_EFFECTS.iter().find(|(_, w)| *w == b[0])?.0;
+    // a non-zero reserved byte is a layout nobody has seen
+    (b[41] == 0).then_some((
+        Lighting { effect, color: [b[1], b[2], b[3]], brightness: b[40].min(100), speed: b[42].min(100) },
+        b[43],
+    ))
+}
+
+fn light_frame(raw: &[u8], profile: u8, l: &Lighting, sleep: u8) -> [u8; CMD_LEN] {
+    let mut out = [0u8; CMD_LEN];
+    out[0] = CMD_ID;
+    out[1] = 0x0C;
+    out[5] = profile;
+    // keep the stored colour slots, change the first
+    out[17..56].copy_from_slice(&raw[L_OFF + 1..L_OFF + 40]);
+    out[16] = L_EFFECTS.iter().find(|(e, _)| *e == l.effect).map_or(0, |(_, w)| *w);
+    if l.effect.uses_color() {
+        out[17..20].copy_from_slice(&l.color);
+    }
+    out[56] = l.brightness.min(100);
+    out[58] = l.speed.min(100);
+    out[59] = sleep;
+    out[60] = raw[L_OFF + 44].clamp(1, 13);
+    out
+}
+
 // ---- Model I 2 Wired: one 264-byte feature report (ID 7), write-only ----------
 
 const I2_LEN: usize = 264;
@@ -273,6 +320,42 @@ impl Mouse {
         self.write_whole_profile(p, &prof)
     }
 
+    /// The active profile's lighting and LED sleep minutes.
+    pub(crate) fn model_i_light(&self) -> Result<(Lighting, u8)> {
+        let raw = read_stored(self.packet()?, self.debug)?;
+        light_decode(&raw).ok_or_else(|| Error::Invalid("unrecognised lighting layout".into()))
+    }
+
+    pub(crate) fn model_i_write_light(&self, l: &Lighting, minutes: u8) -> Result<()> {
+        let dev = self.packet()?;
+        let raw = read_stored(dev, self.debug)?;
+        let frame = light_frame(&raw, raw[P_PROFILE], l, minutes);
+        // A lighting write sent soon after another can be answered "not stored" (7): send it again.
+        let mut last = Error::Timeout(0);
+        for _ in 0..3 {
+            match exchange(dev, &frame, CMD_ID, self.debug) {
+                Ok(_) => return Ok(()),
+                Err(e @ (Error::Rejected(7) | Error::Timeout(_))) => {
+                    last = e;
+                    sleep(Duration::from_millis(600));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last)
+    }
+
+    pub(crate) fn model_i_sleep(&self) -> Result<Option<u16>> {
+        let (_, minutes) = self.model_i_light()?;
+        Ok(if minutes == 255 { None } else { Some(minutes as u16 * 60) })
+    }
+
+    pub(crate) fn model_i_set_sleep(&self, secs: Option<u16>) -> Result<()> {
+        let (l, _) = self.model_i_light()?;
+        let minutes = secs.map_or(255, |s| (s / 60).clamp(1, 254) as u8);
+        self.model_i_write_light(&l, minutes)
+    }
+
     pub(crate) fn i2_set_profile(&self, p: u8) -> Result<()> {
         let dev = self.packet()?;
         if self.model.protocol == Protocol::ModelI2Wireless {
@@ -358,5 +441,26 @@ mod tests {
         assert_eq!(dongle[1][5..10], [0x08, 0x02, 4, 5, 6]);
         assert_eq!(i2w_select(Link::Wired, 3)[..4], [3, 1, 250, 3]);
         assert_eq!(i2w_select(Link::Wireless, 3)[..4], [3, 1, 251, 3]);
+    }
+
+    #[test]
+    fn model_i_lighting_block() {
+        let mut raw = vec![0u8; BULK_LEN];
+        raw[P_PROFILE] = 1;
+        raw[L_OFF] = 1; // single colour
+        raw[L_OFF + 1..L_OFF + 4].copy_from_slice(&[9, 8, 7]);
+        raw[L_OFF + 40] = 80;
+        raw[L_OFF + 42] = 30;
+        raw[L_OFF + 43] = 5;
+        let (l, sleep) = light_decode(&raw).unwrap();
+        assert_eq!((l.effect, l.color, l.brightness, l.speed, sleep), (Effect::Solid, [9, 8, 7], 80, 30, 5));
+
+        let new = Lighting { effect: Effect::Matrix, color: [1, 2, 3], speed: 40, brightness: 60 };
+        let f = light_frame(&raw, 1, &new, 255);
+        assert_eq!(f[..6], [0xA1, 0x0C, 0, 0, 0, 1]);
+        assert_eq!((f[16], f[56], f[58], f[59], f[60]), (4, 60, 40, 255, 1));
+        assert_eq!(f[17..20], [1, 2, 3]);
+        raw[L_OFF + 41] = 1;
+        assert!(light_decode(&raw).is_none());
     }
 }

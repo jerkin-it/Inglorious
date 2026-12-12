@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod tray;
+mod update;
 
 slint::include_modules!();
 
@@ -239,6 +240,8 @@ struct AppState {
     visible: bool,
     quitting: bool,
     autostart: bool,
+    update_check: bool,
+    update_url: Option<String>,
 }
 
 struct PoisonSafeMutex<T> {
@@ -420,6 +423,29 @@ impl AppState {
         }
     }
 
+    fn toggle_update_check(&mut self) {
+        let want = !self.update_check;
+        match update::set_check_enabled(want) {
+            Ok(()) => {
+                self.update_check = want;
+                let msg = if want { "Will check for updates once at launch" } else { "Won't check for updates" };
+                self.set_status(msg.into(), GOOD_RGB);
+            }
+            Err(e) => self.set_status(format!("Couldn't save the update setting: {e}"), BAD_RGB),
+        }
+        if let Some(t) = &self.tray {
+            t.set_update_check(self.update_check);
+        }
+    }
+
+    fn update_found(&mut self, tag: String, url: String) {
+        self.update_url = Some(url);
+        if let Some(t) = &mut self.tray {
+            t.show_update(&tag);
+        }
+        self.set_status(format!("Update {tag} available: right-click the tray icon to download"), WARN_RGB);
+    }
+
     fn sync_tray(&mut self) {
         let Some(t) = &mut self.tray else { return };
         let text = match &self.snap {
@@ -452,7 +478,7 @@ impl AppState {
         let title = self.snap.as_ref().map(|s| s.model).unwrap_or("Inglorious").to_uppercase();
         ui.set_header_title(title.into());
         let sub = match &self.snap {
-            Some(s) => format!("{}  ·  firmware {}", s.link, s.fw_mouse),
+            Some(s) => format!("{}  ·  {:04X}:{:04X}  ·  firmware {}", s.link, s.usb_id.0, s.usb_id.1, s.fw_mouse),
             None => "Inglorious".into(),
         };
         ui.set_header_sub(sub.into());
@@ -641,8 +667,10 @@ impl AppState {
         ui.set_has_lighting(caps.lighting && self.lighting_edit.is_some());
         if let Some(l) = self.lighting_edit {
             let opt = |e: &Effect| SegOption { value: e.id() as i32, label: e.label().into() };
-            ui.set_lighting_options_a(ModelRc::new(VecModel::from(Effect::ALL[..5].iter().map(opt).collect::<Vec<_>>())));
-            ui.set_lighting_options_b(ModelRc::new(VecModel::from(Effect::ALL[5..].iter().map(opt).collect::<Vec<_>>())));
+            let all: Vec<SegOption> = caps.effects.iter().map(opt).collect();
+            let split = all.len().min(5);
+            ui.set_lighting_options_a(ModelRc::new(VecModel::from(all[..split].to_vec())));
+            ui.set_lighting_options_b(ModelRc::new(VecModel::from(all[split..].to_vec())));
             ui.set_lighting_effect(l.effect.id() as i32);
             ui.set_lighting_color(rgb(l.color));
             ui.set_lighting_uses_color(l.effect.uses_color());
@@ -716,6 +744,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         visible: true,
         quitting: false,
         autostart,
+        update_check: update::check_enabled(),
+        update_url: None,
     }));
 
     let make_wake = {
@@ -746,6 +776,13 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                             let _ = st.tx.send(Cmd::SwitchProfile(p));
                         }
                         TrayMsg::Autostart => st.toggle_autostart(),
+                        TrayMsg::UpdateCheck => st.toggle_update_check(),
+                        TrayMsg::OpenUpdate => {
+                            if let Some(u) = &st.update_url {
+                                update::open_page(u);
+                            }
+                        }
+                        TrayMsg::UpdateFound(tag, url) => st.update_found(tag, url),
                         TrayMsg::Quit => {
                             st.quitting = true;
                             let _ = ui.hide();
@@ -761,7 +798,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     // Start tray & single-instance watcher & worker thread
     tray::watch_show_requests(instance_handles, tray_tx.clone(), make_wake.clone());
-    let tray_handle = tray::Tray::new(tray_tx, make_wake.clone(), autostart);
+    let tray_handle = tray::Tray::new(tray_tx.clone(), make_wake.clone(), autostart, update::check_enabled());
     let has_tray = tray_handle.is_some();
     let visible = !start_hidden || !has_tray;
     {
@@ -769,6 +806,17 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         st.tray = tray_handle;
         st.visible = visible;
         st.sync_ui(&ui);
+    }
+
+    // One update check per launch, if enabled. Runs off the UI thread; any failure is silent.
+    if update::check_enabled() {
+        let (tx, wake) = (tray_tx.clone(), make_wake.clone());
+        std::thread::spawn(move || {
+            if let Some((tag, url)) = update::newer_release() {
+                let _ = tx.send(TrayMsg::UpdateFound(tag, url));
+                wake();
+            }
+        });
     }
 
     let wake_worker = make_wake.clone();

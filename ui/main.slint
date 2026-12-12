@@ -739,6 +739,7 @@ export component AppWindow inherits Window {
 
     // Lighting
     in property <bool> has-lighting: false;
+    in-out property <bool> lighting-open: true;
     in property <[SegOption]> lighting-options-a;
     in property <[SegOption]> lighting-options-b;
     in property <int> lighting-effect: 1;
@@ -1383,14 +1384,35 @@ export component AppWindow inherits Window {
                                 padding: 18px;
                                 spacing: 14px;
 
-                                Text {
-                                    text: "LIGHTING";
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    color: #848a9b;
+                                Rectangle {
+                                    height: 18px;
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 8px;
+                                        Text {
+                                            text: "LIGHTING";
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            color: #848a9b;
+                                            vertical-alignment: center;
+                                        }
+                                        Path {
+                                            y: (parent.height - self.height) / 2;
+                                            width: 10px;
+                                            height: 10px;
+                                            viewbox-width: 10;
+                                            viewbox-height: 10;
+                                            fill: #848a9b;
+                                            commands: root.lighting-open ? "M 0 2 L 10 2 L 5 8 Z" : "M 2 0 L 8 5 L 2 10 Z";
+                                        }
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.lighting-open = !root.lighting-open; }
+                                    }
                                 }
 
-                                HorizontalLayout {
+                                if root.lighting-open : HorizontalLayout {
                                     spacing: 24px;
                                     alignment: start;
                                     TipLabel {
@@ -1415,7 +1437,7 @@ export component AppWindow inherits Window {
                                             show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
                                             hide-tip => { root.hide-tip(); }
                                         }
-                                        SegmentedControl {
+                                        if root.lighting-options-b.length > 0 : SegmentedControl {
                                             options: root.lighting-options-b;
                                             selected-value: root.lighting-effect;
                                             item-min-width: 64px;
@@ -1428,7 +1450,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                if root.lighting-uses-color : HorizontalLayout {
+                                if root.lighting-open && root.lighting-uses-color : HorizontalLayout {
                                     spacing: 24px;
                                     alignment: start;
                                     TipLabel {
@@ -1454,7 +1476,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                if root.lighting-uses-speed : HorizontalLayout {
+                                if root.lighting-open && root.lighting-uses-speed : HorizontalLayout {
                                     spacing: 24px;
                                     alignment: start;
                                     TipLabel {
@@ -1492,7 +1514,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
-                                HorizontalLayout {
+                                if root.lighting-open : HorizontalLayout {
                                     spacing: 24px;
                                     alignment: start;
                                     TipLabel {

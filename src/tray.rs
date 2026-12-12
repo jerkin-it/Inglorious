@@ -9,6 +9,10 @@ pub enum TrayMsg {
     Show,
     Profile(u8),
     Autostart,
+    UpdateCheck,
+    OpenUpdate,
+    /// A newer release exists: (tag, release page).
+    UpdateFound(String, String),
     Quit,
 }
 
@@ -18,12 +22,17 @@ pub struct Tray {
     profiles: Vec<CheckMenuItem>,
     /// Which profile items are currently in the menu.
     profile_shown: Vec<bool>,
+    profile_sep: PredefinedMenuItem,
     autostart: CheckMenuItem,
+    update_check: CheckMenuItem,
+    update_item: Option<MenuItem>,
+    /// Set once the "Update available" item exists, so the menu handler can recognise it.
+    update_id: std::sync::Arc<std::sync::OnceLock<tray_icon::menu::MenuId>>,
     tooltip: String,
 }
 
 impl Tray {
-    pub fn new<F>(tx: Sender<TrayMsg>, wake: F, autostart_on: bool) -> Option<Self>
+    pub fn new<F>(tx: Sender<TrayMsg>, wake: F, autostart_on: bool, update_check_on: bool) -> Option<Self>
     where
         F: Fn() + Send + Sync + Clone + 'static,
     {
@@ -32,16 +41,21 @@ impl Tray {
             .map(|p| CheckMenuItem::new(format!("Profile {p}"), true, false, None))
             .collect();
         let autostart = CheckMenuItem::new("Start with Windows", true, autostart_on, None);
+        let update_check = CheckMenuItem::new("Check for updates on launch", true, update_check_on, None);
         let quit = MenuItem::new("Quit", true, None);
 
         let menu = Menu::new();
         menu.append(&open).ok()?;
-        menu.append(&PredefinedMenuItem::separator()).ok()?;
+        let profile_sep = PredefinedMenuItem::separator();
+        if !profiles.is_empty() {
+            menu.append(&profile_sep).ok()?;
+        }
         for p in &profiles {
             menu.append(p).ok()?;
         }
         menu.append(&PredefinedMenuItem::separator()).ok()?;
         menu.append(&autostart).ok()?;
+        menu.append(&update_check).ok()?;
         menu.append(&PredefinedMenuItem::separator()).ok()?;
         menu.append(&quit).ok()?;
 
@@ -64,13 +78,20 @@ impl Tray {
 
         let open_id = open.id().clone();
         let auto_id = autostart.id().clone();
+        let check_id = update_check.id().clone();
         let quit_id = quit.id().clone();
+        let update_id = std::sync::Arc::new(std::sync::OnceLock::new());
+        let update_id2 = update_id.clone();
         let profile_ids: Vec<_> = profiles.iter().map(|p| p.id().clone()).collect();
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
             let msg = if e.id == open_id {
                 TrayMsg::Show
             } else if e.id == auto_id {
                 TrayMsg::Autostart
+            } else if e.id == check_id {
+                TrayMsg::UpdateCheck
+            } else if update_id2.get() == Some(&e.id) {
+                TrayMsg::OpenUpdate
             } else if e.id == quit_id {
                 TrayMsg::Quit
             } else if let Some(i) = profile_ids.iter().position(|id| *id == e.id) {
@@ -83,7 +104,7 @@ impl Tray {
         })));
 
         let profile_shown = vec![true; profiles.len()];
-        Some(Tray { icon, menu, profiles, profile_shown, autostart, tooltip: String::new() })
+        Some(Tray { icon, menu, profiles, profile_shown, profile_sep, autostart, update_check, update_item: None, update_id, tooltip: String::new() })
     }
 
     /// Tick the profile that's active on the mouse (0 = none known).
@@ -96,6 +117,13 @@ impl Tray {
     /// Show one menu item per onboard profile (none for single-profile mice).
     pub fn set_profile_count(&mut self, count: u8) {
         let n = if count > 1 { count as usize } else { 0 };
+        // A separator under "Open" only while profile items follow it.
+        let had = self.profile_shown.iter().any(|&b| b);
+        if n > 0 && !had {
+            let _ = self.menu.insert(&self.profile_sep, 1);
+        } else if n == 0 && had {
+            let _ = self.menu.remove(&self.profile_sep);
+        }
         for i in 0..self.profiles.len() {
             let want = i < n;
             if want == self.profile_shown[i] {
@@ -115,6 +143,23 @@ impl Tray {
 
     pub fn set_autostart(&self, on: bool) {
         self.autostart.set_checked(on);
+    }
+
+    pub fn set_update_check(&self, on: bool) {
+        self.update_check.set_checked(on);
+    }
+
+    /// Add "Update available" above the last separator.
+    pub fn show_update(&mut self, tag: &str) {
+        if self.update_item.is_some() {
+            return;
+        }
+        let item = MenuItem::new(format!("Update available: {tag} (open download page)"), true, None);
+        let at = self.menu.items().len().saturating_sub(2);
+        if self.menu.insert(&item, at).is_ok() {
+            let _ = self.update_id.set(item.id().clone());
+            self.update_item = Some(item);
+        }
     }
 
     pub fn set_tooltip(&mut self, text: String) {

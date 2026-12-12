@@ -123,6 +123,8 @@ pub struct Caps {
     pub readback: bool,
     /// RGB lighting: effect, colour, speed and brightness.
     pub lighting: bool,
+    /// Effects the mouse offers (empty when it has no lighting setting).
+    pub effects: &'static [Effect],
 }
 
 #[derive(Debug)]
@@ -139,7 +141,7 @@ pub struct Model {
 
 pub static MODELS: &[Model] = &[
     Model {
-        name: "Model D2 Pro",
+        name: "Model D2 Pro Wireless",
         vid: VID,
         pid_wired: PID_WIRED,
         pid_dongle: Some(PID_DONGLE),
@@ -160,6 +162,7 @@ pub static MODELS: &[Model] = &[
             battery: true,
             readback: true,
             lighting: false,
+            effects: &[],
         },
     },
     Model {
@@ -195,7 +198,7 @@ pub static MODELS: &[Model] = &[
         caps: SINO_CAPS,
     },
     Model {
-        name: "Model I",
+        name: "Model I Wired",
         vid: 0x22D4,
         pid_wired: 0x1503,
         pid_dongle: None,
@@ -203,20 +206,20 @@ pub static MODELS: &[Model] = &[
         caps: MODEL_I_CAPS,
     },
     Model {
-        name: "Model I 2",
+        name: "Model I2 Wired",
         vid: 0x320F,
         pid_wired: 0x831A,
         pid_dongle: None,
         protocol: Protocol::ModelI2,
-        caps: Caps { profiles: 3, dpi_max: 26000, readback: false, lighting: true, ..MODEL_I_CAPS },
+        caps: Caps { profiles: 3, dpi_max: 26000, readback: false, sleep: false, lighting: true, effects: &Effect::ALL, ..MODEL_I_CAPS },
     },
     Model {
-        name: "Model I 2 Wireless",
+        name: "Model I2 Wireless",
         vid: 0x093A,
         pid_wired: 0x821A,
         pid_dongle: Some(0x821D),
         protocol: Protocol::ModelI2Wireless,
-        caps: Caps { profiles: 3, dpi_max: 26000, readback: false, lighting: true, ..MODEL_I_CAPS },
+        caps: Caps { profiles: 3, dpi_max: 26000, readback: false, sleep: false, lighting: true, effects: &Effect::ALL, ..MODEL_I_CAPS },
     },
 ];
 
@@ -233,10 +236,11 @@ const MODEL_I_CAPS: Caps = Caps {
     lod_labels: ["1 mm", "2 mm"],
     motion_sync: false,
     debounce: Some((0, 16, 2)),
-    sleep: false,
+    sleep: true, // the LED sleep timer
     battery: false,
     readback: true,
-    lighting: false,
+    lighting: true,
+    effects: &Effect::ALL,
 };
 
 const WIRELESS_CAPS: Caps = Caps {
@@ -255,6 +259,7 @@ const WIRELESS_CAPS: Caps = Caps {
     battery: true,
     readback: true, // probed when opened
     lighting: true,
+    effects: &Effect::ALL,
 };
 
 const SINO_CAPS: Caps = Caps {
@@ -272,7 +277,8 @@ const SINO_CAPS: Caps = Caps {
     sleep: false,
     battery: false,
     readback: true,
-    lighting: false,
+    lighting: true,
+    effects: &lighting::SINO_EFFECTS,
 };
 
 // ---------------------------------------------------------------------------
@@ -415,6 +421,8 @@ pub struct Snapshot {
     pub model: &'static str,
     pub caps: Caps,
     pub link: Link,
+    /// USB (vendor, product) ID the mouse was found at.
+    pub usb_id: (u16, u16),
     pub fw_mouse: String,
     pub fw_dongle: Option<String>,
     /// 1-based profile number currently active on the mouse.
@@ -569,7 +577,9 @@ impl Remembered {
         let base = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        let slug: String = model.name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        // Renamed after v0.5.0; keep reading the old file name.
+        let name = if model.name == "Model I2 Wired" { "Model I 2" } else { model.name };
+        let slug: String = name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         Some(base.join("Inglorious").join(format!("{slug}.txt")))
     }
 
@@ -688,6 +698,8 @@ pub struct Mouse {
     readback: Cell<Option<bool>>,
     /// Model I family: USB release number of the opened device.
     release: Cell<u16>,
+    /// USB (vendor, product) ID of the opened device.
+    usb_id: Cell<(u16, u16)>,
 }
 
 /// One device path that matched a supported model.
@@ -697,6 +709,7 @@ struct Candidate {
     path: std::ffi::CString,
     /// USB device release number (BCD), which is the firmware version on the Model I family.
     release: u16,
+    usb_id: (u16, u16),
     /// Lower = try first.
     rank: u8,
 }
@@ -731,7 +744,7 @@ impl Mouse {
                     Protocol::ModelI2Wireless if d.usage_page() == 0xFF00 && d.usage() == 1 => 0,
                     _ => continue,
                 };
-                cands.push(Candidate { model, link, path: d.path().to_owned(), release: d.release_number(), rank });
+                cands.push(Candidate { model, link, path: d.path().to_owned(), release: d.release_number(), usb_id: (d.vendor_id(), d.product_id()), rank });
             }
         }
         if cands.is_empty() {
@@ -752,7 +765,10 @@ impl Mouse {
                 .collect();
             i += group.len();
             match Mouse::open_group(&api, model, link, &group, debug) {
-                Ok(m) => return Ok(m),
+                Ok(m) => {
+                    m.usb_id.set(group[0].usb_id);
+                    return Ok(m);
+                }
                 Err(e) => last_err = e,
             }
         }
@@ -769,6 +785,7 @@ impl Mouse {
             remembered: RefCell::new(None),
             readback: Cell::new(None),
             release: Cell::new(0),
+            usb_id: Cell::new((0, 0)),
         }
     }
 
@@ -829,9 +846,16 @@ impl Mouse {
             return Err(Error::Hid("couldn't open the mouse's configuration interface".into()));
         }
         // Which collection takes commands (report 5)?
+        let mut why = Vec::new();
         let cmd = (0..devs.len())
-            .find(|&i| sino_query(&devs[i], SINO_CMD_FIRMWARE, 0, debug).is_ok())
-            .ok_or_else(|| Error::Hid("mouse didn't answer the firmware query".into()))?;
+            .find(|&i| match sino_query(&devs[i], SINO_CMD_FIRMWARE, 0, debug) {
+                Ok(_) => true,
+                Err(e) => {
+                    why.push(format!("{}: {e}", group[i].path.to_string_lossy()));
+                    false
+                }
+            })
+            .ok_or_else(|| Error::Hid(format!("mouse didn't answer the firmware query ({} interfaces tried: {})", devs.len(), why.join("; "))))?;
         // ...and which one returns the config (report 4)?
         let mut found = None;
         for i in std::iter::once(cmd).chain((0..devs.len()).filter(|&i| i != cmd)) {
@@ -853,6 +877,7 @@ impl Mouse {
         let mut caps = m.caps.get();
         caps.dpi_max = sino_max_dpi(raw[SO_SENSOR]);
         caps.lod = matches!(raw[SO_LOD], 1 | 2);
+        caps.lighting = lighting::sino_has_lighting(&raw, size);
         if m.sino_debounce().is_err() {
             caps.debounce = None;
         }
@@ -1165,7 +1190,8 @@ impl Mouse {
             Ok(if v == 0xFFFF { None } else { Some(v) })
         };
         match self.model.protocol {
-            Protocol::Sinowealth | Protocol::ModelI | Protocol::ModelI2 | Protocol::ModelI2Wireless => Ok(None),
+            Protocol::ModelI => self.model_i_sleep(),
+            Protocol::Sinowealth | Protocol::ModelI2 | Protocol::ModelI2Wireless => Ok(None),
             Protocol::Pro => read(),
             Protocol::Wireless => match read() {
                 Err(Error::MouseAsleep) => Err(Error::MouseAsleep),
@@ -1287,6 +1313,7 @@ impl Mouse {
             model: self.model.name,
             caps,
             link: self.link,
+            usb_id: self.usb_id.get(),
             fw_mouse,
             fw_dongle,
             current_profile,
@@ -1504,6 +1531,9 @@ impl Mouse {
         if !self.caps().sleep {
             return Err(Error::Unsupported);
         }
+        if self.model.protocol == Protocol::ModelI {
+            return self.model_i_set_sleep(secs);
+        }
         let v = secs.map(|s| s.clamp(60, 0xFFFE)).unwrap_or(0xFFFF).to_be_bytes();
         if self.model.protocol == Protocol::Pro {
             return self.mouse(0, 0x07, 2, &v).map(drop);
@@ -1589,11 +1619,24 @@ fn sino_send(dev: &HidDevice, cmd: u8, arg: u8, debug: bool) -> Result<()> {
 /// Send a command and read its 6-byte reply (report 5).
 fn sino_query(dev: &HidDevice, cmd: u8, arg: u8, debug: bool) -> Result<[u8; SINO_CMD_LEN]> {
     sino_send(dev, cmd, arg, debug)?;
-    sleep(Duration::from_millis(5));
-    // A generous buffer: Windows wants at least the collection's largest feature report.
+    // The buffer must match the collection's feature report: the exact 6 bytes when the command
+    // report has its own collection (Model D), or the larger one when it shares the config's.
     let mut buf = vec![0u8; SINO_REPORT_LEN];
-    buf[0] = SINO_ID_CMD;
-    let n = dev.get_feature_report(&mut buf).map_err(hid_err)?;
+    let mut n = 0;
+    let tries = [(SINO_CMD_LEN, 5u64), (SINO_REPORT_LEN, 5), (SINO_CMD_LEN, 60)];
+    for (i, (len, wait)) in tries.into_iter().enumerate() {
+        sleep(Duration::from_millis(wait));
+        buf.fill(0);
+        buf[0] = SINO_ID_CMD;
+        match dev.get_feature_report(&mut buf[..len]) {
+            Ok(got) => {
+                n = got;
+                break;
+            }
+            Err(e) if i == tries.len() - 1 => return Err(hid_err(e)),
+            Err(_) => {}
+        }
+    }
     if debug {
         eprintln!("<< {}", hex(&buf[..n.clamp(SINO_CMD_LEN, SINO_REPORT_LEN)]));
     }

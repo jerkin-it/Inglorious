@@ -153,3 +153,11 @@ the app; none of these mice report lighting, so Inglorious remembers what it wro
   data in chunks of 8, 9, 9 bytes (`i` = 0..2). Data: rate, bright, colour count, rate, bright, colour at byte 5 (dongle) or 11 (cable).
 
 No inactivity timer is known for the Model I and Model I 2 (Glorious CORE doesn't set one).
+- **Model D / O wired** (config block, byte offsets with the report ID at 0): effect at `0x35` (0 off, 1 Glorious, 2 static,
+  5 random breathing, 9 wave, `0x0A` single-colour breathing). Brightness (high nibble, 1-4) and speed (low nibble, 1-3) at `0x36`
+  Glorious, `0x38` static, `0x54` random breathing, `0x7C` wave, `0x7D` breathing. Colour as R, B, G at `0x39` (static) and
+  `0x7E` (breathing). `0xFF` in the effect byte means no LEDs. Layout from the OpenMouse project, libratbag and OpenRGB; read back and
+  rewritten with the rest of the block. Confirmed on a Model D (`258A:0033`, firmware V102): the settings read back after writing.
+- **Model I wired**: command `A1 0C` (profile at 5): effect at 16, 13 RGB slots at 17-55, brightness 56 (0-100), speed 58 (0-100),
+  LED sleep minutes at 59 (255 never), colour count 60. Stored copy at 147 of the profile. Effect numbers: 0 off, 1 single, 2 wave,
+  4 breathing single, 6 breathing RGB, 16 Glorious, 17 tail, 19 rave, 21 seamless breathing. From OpenMouse's hardware notes.

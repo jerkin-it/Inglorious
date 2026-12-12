@@ -4,7 +4,7 @@
 [Setup]
 AppId={{8E6B3E7C-5D2B-4B9E-9B42-7A1E4F9D3C01}
 AppName=Inglorious
-AppVersion=0.6.0
+AppVersion=0.6.1
 AppPublisher=jerkin-it
 AppPublisherURL=https://github.com/jerkin-it/Inglorious
 AppSupportURL=https://github.com/jerkin-it/Inglorious/issues
@@ -17,7 +17,7 @@ LicenseFile=LICENSE
 Compression=lzma2/ultra64
 SolidCompression=yes
 OutputDir=dist
-OutputBaseFilename=Inglorious-Setup-0.6.0-x64
+OutputBaseFilename=Inglorious-Setup-0.6.1-x64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0

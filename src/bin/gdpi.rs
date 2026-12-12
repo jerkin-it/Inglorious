@@ -276,7 +276,7 @@ fn status(m: &Mouse) -> Result<()> {
         None => s.fw_mouse.clone(),
     };
     let c = s.caps;
-    println!("Glorious {}  ·  {}  ·  firmware {fw}", s.model, s.link);
+    println!("Glorious {}  ·  {}  ·  {:04X}:{:04X}  ·  firmware {fw}", s.model, s.link, s.usb_id.0, s.usb_id.1);
     if let Some(b) = s.battery {
         println!("Battery   {}%{}", b.percent, if b.charging { " (charging)" } else { "" });
     }
