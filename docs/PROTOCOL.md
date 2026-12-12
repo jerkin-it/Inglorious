@@ -137,3 +137,19 @@ Usage page `0xFF00`, usage 1. 64-byte feature reports, ID 3, write-only. From Gl
 Data bytes: 0 active stage (0-based, as CORE sends it), 1 stage count, 2 lift-off mm, 3 debounce ms,
 4 polling (1..4 = 125..1000 Hz), 5 motion sync. Stages: cable from byte 12, dongle from byte 6; 8 bytes
 (cable) or 5 bytes (dongle) each: DPI / 50 (little-endian), R, G, B.
+
+## Lighting
+
+From Glorious CORE; not confirmed on hardware. Effect numbers are shared: 0 off, 1 Glorious, 2 wave,
+3 breathing, 4 solid, 5 matrix, 6 rainbow, 7 heartbeat, 8 digital. Speed and brightness are 0-100 in
+the app; none of these mice report lighting, so Inglorious remembers what it wrote.
+
+- **Model O Wireless / Classic** (`02 00`, per profile): `P FF effect 00 speed [R G B]`, len = data length.
+  Speed = `(105 - s) / 5` (heartbeat and digital: `(105 - s) * 2`), s clamped to 5-100. Wave sends `FF 00 00`.
+  Brightness `02 02`: `01 v` (cable) and `00 v` (wireless), v = brightness x 255 / 100.
+- **Model I 2 Wired**: report 7: `07 02 P effect rate bright`, rate = s / 5 (min 1), bright = b / 5 (0 stays 0,
+  1-4 become 1). Colour at byte 16 + 3 x slot: breathing 0, solid 6, matrix 7.
+- **Model I 2 Wireless**: report 3: cable `03 02 FA P effect` then 26 data bytes, dongle `03 02 FB i P effect` then
+  data in chunks of 8, 9, 9 bytes (`i` = 0..2). Data: rate, bright, colour count, rate, bright, colour at byte 5 (dongle) or 11 (cable).
+
+No inactivity timer is known for the Model I and Model I 2 (Glorious CORE doesn't set one).

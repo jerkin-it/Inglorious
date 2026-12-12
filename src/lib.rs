@@ -34,7 +34,9 @@ use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::Duration;
 
+mod lighting;
 mod model_i;
+pub use lighting::{Effect, Lighting};
 
 pub const VID: u16 = 0x258A;
 pub const PID_DONGLE: u16 = 0x2034;
@@ -119,6 +121,8 @@ pub struct Caps {
     /// The mouse reports its settings. When false the values come from what Inglorious last
     /// wrote, and anything changed elsewhere (e.g. Glorious CORE) won't show up.
     pub readback: bool,
+    /// RGB lighting: effect, colour, speed and brightness.
+    pub lighting: bool,
 }
 
 #[derive(Debug)]
@@ -155,6 +159,7 @@ pub static MODELS: &[Model] = &[
             sleep: true,
             battery: true,
             readback: true,
+            lighting: false,
         },
     },
     Model {
@@ -203,7 +208,7 @@ pub static MODELS: &[Model] = &[
         pid_wired: 0x831A,
         pid_dongle: None,
         protocol: Protocol::ModelI2,
-        caps: Caps { profiles: 3, dpi_max: 26000, readback: false, ..MODEL_I_CAPS },
+        caps: Caps { profiles: 3, dpi_max: 26000, readback: false, lighting: true, ..MODEL_I_CAPS },
     },
     Model {
         name: "Model I 2 Wireless",
@@ -211,7 +216,7 @@ pub static MODELS: &[Model] = &[
         pid_wired: 0x821A,
         pid_dongle: Some(0x821D),
         protocol: Protocol::ModelI2Wireless,
-        caps: Caps { profiles: 3, dpi_max: 26000, readback: false, ..MODEL_I_CAPS },
+        caps: Caps { profiles: 3, dpi_max: 26000, readback: false, lighting: true, ..MODEL_I_CAPS },
     },
 ];
 
@@ -231,6 +236,7 @@ const MODEL_I_CAPS: Caps = Caps {
     sleep: false,
     battery: false,
     readback: true,
+    lighting: false,
 };
 
 const WIRELESS_CAPS: Caps = Caps {
@@ -248,6 +254,7 @@ const WIRELESS_CAPS: Caps = Caps {
     sleep: true,
     battery: true,
     readback: true, // probed when opened
+    lighting: true,
 };
 
 const SINO_CAPS: Caps = Caps {
@@ -265,6 +272,7 @@ const SINO_CAPS: Caps = Caps {
     sleep: false,
     battery: false,
     readback: true,
+    lighting: false,
 };
 
 // ---------------------------------------------------------------------------
@@ -414,6 +422,8 @@ pub struct Snapshot {
     pub profiles: Vec<Profile>,
     /// Sleep timeout in seconds; `None` = never sleep (or no sleep setting).
     pub sleep_secs: Option<u16>,
+    /// Lighting last written by Inglorious; `None` = no lighting setting.
+    pub lighting: Option<Lighting>,
     pub battery: Option<Battery>,
 }
 
@@ -542,6 +552,7 @@ struct Remembered {
     profiles: Vec<Profile>,
     current: u8,
     sleep: Option<u16>,
+    lighting: Lighting,
 }
 
 impl Remembered {
@@ -550,6 +561,7 @@ impl Remembered {
             profiles: (0..caps.profiles).map(|_| Profile::default_for(caps)).collect(),
             current: 1,
             sleep: Some(600),
+            lighting: Lighting::default(),
         }
     }
 
@@ -569,6 +581,14 @@ impl Remembered {
             let w: Vec<&str> = line.split_whitespace().collect();
             match w.as_slice() {
                 ["current", v] => r.current = v.parse().unwrap_or(1).clamp(1, model.caps.profiles),
+                ["lighting", e, c, speed, bright] => {
+                    let c = u32::from_str_radix(c, 16).ok().filter(|c| *c <= 0xFFFFFF);
+                    if let (Some(e), Some(c), Ok(speed), Ok(bright)) =
+                        (e.parse::<u8>().ok().and_then(Effect::from_id), c, speed.parse::<u8>(), bright.parse::<u8>())
+                    {
+                        r.lighting = Lighting { effect: e, color: [(c >> 16) as u8, (c >> 8) as u8, c as u8], speed: speed.min(100), brightness: bright.min(100) };
+                    }
+                }
                 ["sleep", "never"] => r.sleep = None,
                 ["sleep", v] => r.sleep = v.parse::<u16>().ok().map(|v| v.clamp(60, 0xFFFE)),
                 ["profile", n, active, lod, poll, debounce, stages @ ..] => {
@@ -611,6 +631,8 @@ impl Remembered {
             Some(v) => format!("sleep {v}\n"),
             None => "sleep never\n".into(),
         };
+        let l = &self.lighting;
+        s += &format!("lighting {} {:02x}{:02x}{:02x} {} {}\n", l.effect.id(), l.color[0], l.color[1], l.color[2], l.speed, l.brightness);
         for (i, p) in self.profiles.iter().enumerate() {
             let stages: Vec<String> = p
                 .stages
@@ -664,6 +686,8 @@ pub struct Mouse {
     remembered: RefCell<Option<Remembered>>,
     /// `Wireless` only: whether reads work (None = not probed yet).
     readback: Cell<Option<bool>>,
+    /// Model I family: USB release number of the opened device.
+    release: Cell<u16>,
 }
 
 /// One device path that matched a supported model.
@@ -671,6 +695,8 @@ struct Candidate {
     model: &'static Model,
     link: Link,
     path: std::ffi::CString,
+    /// USB device release number (BCD), which is the firmware version on the Model I family.
+    release: u16,
     /// Lower = try first.
     rank: u8,
 }
@@ -705,7 +731,7 @@ impl Mouse {
                     Protocol::ModelI2Wireless if d.usage_page() == 0xFF00 && d.usage() == 1 => 0,
                     _ => continue,
                 };
-                cands.push(Candidate { model, link, path: d.path().to_owned(), rank });
+                cands.push(Candidate { model, link, path: d.path().to_owned(), release: d.release_number(), rank });
             }
         }
         if cands.is_empty() {
@@ -742,6 +768,7 @@ impl Mouse {
             debug,
             remembered: RefCell::new(None),
             readback: Cell::new(None),
+            release: Cell::new(0),
         }
     }
 
@@ -1072,13 +1099,27 @@ impl Mouse {
                 let r = sino_query(cmd, SINO_CMD_FIRMWARE, 0, self.debug)?;
                 Ok(r[2..6].iter().filter(|b| b.is_ascii_graphic()).map(|&b| b as char).collect())
             }
-            Protocol::ModelI | Protocol::ModelI2 | Protocol::ModelI2Wireless => Ok("?".into()),
+            // Glorious CORE reads these from the USB release number. On the dongle that number
+            // belongs to the dongle, not the mouse.
+            Protocol::ModelI | Protocol::ModelI2 | Protocol::ModelI2Wireless if self.link == Link::Wireless => Ok("not reported".into()),
+            Protocol::ModelI | Protocol::ModelI2 | Protocol::ModelI2Wireless => Ok(self.release_text()),
             _ => self.fw_version(DEST_MOUSE),
         }
     }
 
+    /// `0x0108` -> "1.08".
+    fn release_text(&self) -> String {
+        let v = self.release.get();
+        if v == 0 {
+            return "not reported".into();
+        }
+        format!("{:X}.{:02X}", v >> 8, v & 0xFF)
+    }
+
     pub fn firmware_dongle(&self) -> Result<Option<String>> {
-        if self.link == Link::Wireless && !self.model.protocol.whole_profile() {
+        if self.link == Link::Wireless && self.model.protocol.whole_profile() {
+            Ok(Some(self.release_text()))
+        } else if self.link == Link::Wireless {
             self.fw_version(DEST_DONGLE).map(Some)
         } else {
             Ok(None)
@@ -1251,6 +1292,7 @@ impl Mouse {
             current_profile,
             profiles,
             sleep_secs,
+            lighting: self.lighting(),
             battery: self.battery().ok(),
         })
     }
@@ -1623,6 +1665,7 @@ mod tests {
         let mut r = Remembered::new(&model.caps);
         r.current = 2;
         r.sleep = None;
+        r.lighting = Lighting { effect: Effect::Solid, color: [9, 8, 7], speed: 30, brightness: 60 };
         r.profiles[1].stages = vec![Stage { dpi: 1234, color: [0xAB, 0xCD, 0xEF] }, Stage { dpi: 5000, color: [0, 0, 0] }];
         r.profiles[1].active = 1;
         r.profiles[1].polling = Some(500);
@@ -1630,6 +1673,7 @@ mod tests {
         let l = Remembered::load(model);
         assert_eq!(l.current, 2);
         assert_eq!(l.sleep, None);
+        assert_eq!(l.lighting, r.lighting);
         assert_eq!(l.profiles[1], r.profiles[1]);
         let _ = std::fs::remove_dir_all(dir);
     }

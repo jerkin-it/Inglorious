@@ -737,6 +737,19 @@ export component AppWindow inherits Window {
     in property <float> debounce-pos: 0.0;
     in property <string> debounce-label: "0 ms";
 
+    // Lighting
+    in property <bool> has-lighting: false;
+    in property <[SegOption]> lighting-options-a;
+    in property <[SegOption]> lighting-options-b;
+    in property <int> lighting-effect: 1;
+    in property <color> lighting-color: #ff0000;
+    in property <bool> lighting-uses-color: false;
+    in property <bool> lighting-uses-speed: true;
+    in property <float> lighting-speed-pos: 0.5;
+    in property <string> lighting-speed-label: "50%";
+    in property <float> lighting-brightness-pos: 1.0;
+    in property <string> lighting-brightness-label: "100%";
+
     // Device
     in property <bool> has-sleep: true;
     in property <float> sleep-pos: 0.15;
@@ -820,6 +833,9 @@ export component AppWindow inherits Window {
     callback lod-changed(int);
     callback motion-sync-toggled(bool);
     callback debounce-slider-changed(float);
+    callback lighting-effect-selected(int);
+    callback lighting-speed-changed(float);
+    callback lighting-brightness-changed(float);
     callback sleep-slider-changed(float);
     callback sleep-never-toggled(bool);
     callback autostart-toggled(bool);
@@ -1355,6 +1371,168 @@ export component AppWindow inherits Window {
                         }
 
                         // ---------------------------------------------------
+                        // Lighting Card
+                        // ---------------------------------------------------
+                        if root.has-lighting : Rectangle {
+                            background: #15171e;
+                            border-width: 1px;
+                            border-color: #262936;
+                            border-radius: 14px;
+
+                            VerticalLayout {
+                                padding: 18px;
+                                spacing: 14px;
+
+                                Text {
+                                    text: "LIGHTING";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: #848a9b;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 24px;
+                                    alignment: start;
+                                    TipLabel {
+                                        width: 120px;
+                                        height: 34px;
+                                        text: "Effect";
+                                        tip-title: "Lighting effect";
+                                        tip-body: "RGB effect shown on the mouse. Applies to all profiles.";
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 6px;
+                                        alignment: start;
+                                        SegmentedControl {
+                                            options: root.lighting-options-a;
+                                            selected-value: root.lighting-effect;
+                                            item-min-width: 64px;
+                                            accent: root.accent;
+                                            accent-fg: root.accent-fg;
+                                            selected(v) => { root.lighting-effect-selected(v); }
+                                            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                            hide-tip => { root.hide-tip(); }
+                                        }
+                                        SegmentedControl {
+                                            options: root.lighting-options-b;
+                                            selected-value: root.lighting-effect;
+                                            item-min-width: 64px;
+                                            accent: root.accent;
+                                            accent-fg: root.accent-fg;
+                                            selected(v) => { root.lighting-effect-selected(v); }
+                                            show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                            hide-tip => { root.hide-tip(); }
+                                        }
+                                    }
+                                }
+
+                                if root.lighting-uses-color : HorizontalLayout {
+                                    spacing: 24px;
+                                    alignment: start;
+                                    TipLabel {
+                                        width: 120px;
+                                        height: 30px;
+                                        text: "Colour";
+                                        tip-title: "Lighting colour";
+                                        tip-body: "Colour used by this effect.";
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                    Rectangle {
+                                        width: 64px;
+                                        height: 30px;
+                                        border-radius: 8px;
+                                        background: root.lighting-color;
+                                        border-width: 1px;
+                                        border-color: #3a3f52;
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open-color-picker(-1); }
+                                        }
+                                    }
+                                }
+
+                                if root.lighting-uses-speed : HorizontalLayout {
+                                    spacing: 24px;
+                                    alignment: start;
+                                    TipLabel {
+                                        width: 120px;
+                                        height: 26px;
+                                        text: "Speed";
+                                        tip-title: "Effect speed";
+                                        tip-body: "How fast the effect moves.";
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        alignment: start;
+                                        AccentSlider {
+                                            width: 220px;
+                                            y: (parent.height - self.height) / 2;
+                                            value: root.lighting-speed-pos;
+                                            accent: root.accent;
+                                            changed-value(v) => { root.lighting-speed-changed(v); }
+                                        }
+                                        Rectangle {
+                                            width: 58px;
+                                            height: 26px;
+                                            border-radius: 6px;
+                                            background: #222531;
+                                            Text {
+                                                text: root.lighting-speed-label;
+                                                font-size: 13px;
+                                                color: #e8eaf0;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 24px;
+                                    alignment: start;
+                                    TipLabel {
+                                        width: 120px;
+                                        height: 26px;
+                                        text: "Brightness";
+                                        tip-title: "Brightness";
+                                        tip-body: "Lighting brightness. 0% turns the lights off.";
+                                        show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
+                                        hide-tip => { root.hide-tip(); }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        alignment: start;
+                                        AccentSlider {
+                                            width: 220px;
+                                            y: (parent.height - self.height) / 2;
+                                            value: root.lighting-brightness-pos;
+                                            accent: root.accent;
+                                            changed-value(v) => { root.lighting-brightness-changed(v); }
+                                        }
+                                        Rectangle {
+                                            width: 58px;
+                                            height: 26px;
+                                            border-radius: 6px;
+                                            background: #222531;
+                                            Text {
+                                                text: root.lighting-brightness-label;
+                                                font-size: 13px;
+                                                color: #e8eaf0;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---------------------------------------------------
                         // Device Card
                         // ---------------------------------------------------
                         Rectangle {
@@ -1658,7 +1836,7 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         alignment: space-between;
                         Text {
-                            text: "Stage " + (root.picker-stage + 1) + " Colour";
+                            text: root.picker-stage < 0 ? "Lighting Colour" : "Stage " + (root.picker-stage + 1) + " Colour";
                             font-size: 14px;
                             font-weight: 700;
                             color: #e8eaf0;

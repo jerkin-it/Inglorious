@@ -22,7 +22,8 @@ and opens instantly.
   one-click presets and per-stage colours
 - **3 onboard profiles:** edit any of them and switch the active one
 - **Performance:** polling rate (125–1000 Hz), lift-off distance, motion sync, click debounce
-- **Device:** battery level and charging state, sleep timeout, firmware versions
+- **Lighting:** effect, colour, speed and brightness (Model O Wireless, O Classic Wireless, Model I 2 wired and wireless; other mice have no lighting setting yet). Written to all profiles
+- **Device:** battery level and charging state, sleep timeout, firmware versions (Model I family: USB release number)
 - **Reads the real settings back from the mouse.** CORE only shows what it last sent.
 - **System tray:** close the window and it stays running in the tray. The tray menu switches profiles,
   and hovering over the tray icon shows the current DPI and battery.
@@ -80,6 +81,8 @@ gdpi lod low|high
 gdpi motionsync on|off
 gdpi debounce 4                   0–16 ms
 gdpi sleep 10 | never             minutes
+gdpi lighting rainbow --brightness 60
+gdpi lighting solid --color ff8800 --speed 50
 gdpi -p 3 dpi 800                 edit profile 3 instead of the active one
 ```
 

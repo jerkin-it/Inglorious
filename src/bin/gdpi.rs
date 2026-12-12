@@ -22,6 +22,10 @@ COMMANDS:
     motionsync <on|off>       Motion sync
     debounce <ms>             Click debounce, 0-16 ms
     sleep <minutes|never>     Wireless sleep timeout (global)
+    lighting [effect] [--color RRGGBB] [--speed 0-100] [--brightness 0-100]
+                              RGB lighting for all profiles. Effects: off glorious wave
+                              breathing solid matrix rainbow heartbeat digital.
+                              Only the options you give are changed
     raw <dest> <cat> <cmd> <len> [bytes...]
                               Advanced: send a raw packet (hex values)
 
@@ -198,6 +202,30 @@ fn run() -> Result<()> {
             m.set_sleep(secs)?;
             println!("Sleep: {}", fmt_sleep(secs));
         }
+        "lighting" => {
+            let mut rest: Vec<String> = args[1..].to_vec();
+            let color = take_opt(&mut rest, &["--color"])?;
+            let speed = take_opt(&mut rest, &["--speed"])?;
+            let brightness = take_opt(&mut rest, &["--brightness"])?;
+            let mut l = m.lighting().ok_or(Error::Unsupported)?;
+            if let Some(e) = rest.first() {
+                l.effect = Effect::parse(e).ok_or_else(|| Error::Invalid(format!("unknown effect '{e}'")))?;
+            }
+            if let Some(c) = color {
+                let v = u32::from_str_radix(c.trim_start_matches('#'), 16)
+                    .ok()
+                    .filter(|v| *v <= 0xFFFFFF && c.trim_start_matches('#').len() == 6)
+                    .ok_or_else(|| Error::Invalid("colour must be 6 hex digits, e.g. ff8800".into()))?;
+                l.color = [(v >> 16) as u8, (v >> 8) as u8, v as u8];
+            }
+            for (v, slot, what) in [(speed, &mut l.speed, "speed"), (brightness, &mut l.brightness, "brightness")] {
+                if let Some(v) = v {
+                    *slot = v.parse::<u8>().ok().filter(|v| *v <= 100).ok_or_else(|| Error::Invalid(format!("{what} must be 0-100")))?;
+                }
+            }
+            m.set_lighting(&l)?;
+            println!("Lighting: {}", fmt_lighting(&l));
+        }
         "raw" => {
             let dest = parse_hex(args.get(1).map(String::as_str).unwrap_or(""))?;
             let cat = parse_hex(args.get(2).map(String::as_str).unwrap_or(""))?;
@@ -221,6 +249,18 @@ fn fmt_stages(stages: &[Stage], active: usize) -> String {
         .join("  ")
 }
 
+fn fmt_lighting(l: &Lighting) -> String {
+    let mut v = vec![l.effect.label().to_string()];
+    if l.effect.uses_color() {
+        v.push(format!("#{:02x}{:02x}{:02x}", l.color[0], l.color[1], l.color[2]));
+    }
+    if l.effect.uses_speed() {
+        v.push(format!("speed {}", l.speed));
+    }
+    v.push(format!("brightness {}", l.brightness));
+    v.join("  ·  ")
+}
+
 fn fmt_sleep(s: Option<u16>) -> String {
     match s {
         None => "never".into(),
@@ -242,6 +282,9 @@ fn status(m: &Mouse) -> Result<()> {
     }
     if c.sleep {
         println!("Sleep     {}", fmt_sleep(s.sleep_secs));
+    }
+    if let Some(l) = s.lighting {
+        println!("Lighting  {}", fmt_lighting(&l));
     }
     println!();
     for (i, p) in s.profiles.iter().enumerate() {

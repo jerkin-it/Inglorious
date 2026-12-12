@@ -209,6 +209,7 @@ impl Mouse {
             match api.open_path(&c.path) {
                 Ok(dev) => {
                     let m = Mouse::new(Io::Packet(dev), model, link, debug);
+                    m.release.set(c.release);
                     if matches!(model.protocol, Protocol::ModelI2 | Protocol::ModelI2Wireless) {
                         *m.remembered.borrow_mut() = Some(Remembered::load(model));
                     }

@@ -60,7 +60,7 @@ fn slider_to_dpi(pos: f32, min: u16, max: u16, step: u16) -> u16 {
 
 enum Cmd {
     Refresh,
-    Apply { changes: Vec<(u8, Profile, Profile)>, sleep: Option<Option<u16>> },
+    Apply { changes: Vec<(u8, Profile, Profile)>, sleep: Option<Option<u16>>, lighting: Option<Lighting> },
     SwitchProfile(u8),
     QuickStage { profile: u8, index: usize },
 }
@@ -73,6 +73,7 @@ enum Msg {
     /// Connected, but the first read failed (usually the mouse is asleep). Retrying.
     Waiting(String),
     Sleep(Option<u16>),
+    Lighting(Option<Lighting>),
     Battery(Battery),
     Busy(bool),
     Ok(String),
@@ -134,7 +135,7 @@ fn worker<F: Fn() + Send + Sync + 'static>(rx: Receiver<Cmd>, tx: Sender<Msg>, w
                     send(Msg::Snapshot(Box::new(m.snapshot()?)));
                     loaded = true;
                 }
-                Some(Cmd::Apply { changes, sleep }) => {
+                Some(Cmd::Apply { changes, sleep, lighting }) => {
                     let global = m.caps().global_performance;
                     // Apply profile by profile. If one fails, still re-read the ones that were
                     // written so the UI matches the mouse, then report the error.
@@ -153,6 +154,14 @@ fn worker<F: Fn() + Send + Sync + 'static>(rx: Receiver<Cmd>, tx: Sender<Msg>, w
                         if let Some(s) = sleep {
                             match m.set_sleep(s).and_then(|_| m.sleep_secs()) {
                                 Ok(v) => send(Msg::Sleep(v)),
+                                Err(e) => failure = Some(e),
+                            }
+                        }
+                    }
+                    if failure.is_none() {
+                        if let Some(l) = lighting {
+                            match m.set_lighting(&l) {
+                                Ok(()) => send(Msg::Lighting(Some(l))),
                                 Err(e) => failure = Some(e),
                             }
                         }
@@ -217,6 +226,7 @@ struct AppState {
     snap: Option<Snapshot>,
     edits: Vec<Profile>,
     sleep_edit: Option<u16>,
+    lighting_edit: Option<Lighting>,
     view: u8,
     busy: bool,
     disconnected: Option<String>,
@@ -281,6 +291,7 @@ impl AppState {
                 let first = self.snap.is_none();
                 self.edits = s.profiles.clone();
                 self.sleep_edit = s.sleep_secs;
+                self.lighting_edit = s.lighting;
                 if first {
                     self.view = s.current_profile;
                 }
@@ -313,6 +324,12 @@ impl AppState {
                 }
                 self.sleep_edit = v;
             }
+            Msg::Lighting(l) => {
+                if let Some(s) = &mut self.snap {
+                    s.lighting = l;
+                }
+                self.lighting_edit = l;
+            }
             Msg::Battery(b) => {
                 if let Some(s) = &mut self.snap {
                     s.battery = Some(b);
@@ -342,8 +359,12 @@ impl AppState {
         self.snap.as_ref().is_some_and(|s| s.sleep_secs != self.sleep_edit)
     }
 
+    fn lighting_dirty(&self) -> bool {
+        self.snap.as_ref().is_some_and(|s| s.lighting != self.lighting_edit)
+    }
+
     fn is_dirty(&self) -> bool {
-        !self.dirty_profiles().is_empty() || self.sleep_dirty()
+        !self.dirty_profiles().is_empty() || self.sleep_dirty() || self.lighting_dirty()
     }
 
     fn apply(&mut self) {
@@ -357,13 +378,15 @@ impl AppState {
             })
             .collect();
         let sleep = self.sleep_dirty().then_some(self.sleep_edit);
-        let _ = self.tx.send(Cmd::Apply { changes, sleep });
+        let lighting = if self.lighting_dirty() { self.lighting_edit } else { None };
+        let _ = self.tx.send(Cmd::Apply { changes, sleep, lighting });
     }
 
     fn revert(&mut self) {
         if let Some(s) = &self.snap {
             self.edits = s.profiles.clone();
             self.sleep_edit = s.sleep_secs;
+            self.lighting_edit = s.lighting;
         }
     }
 
@@ -615,6 +638,20 @@ impl AppState {
             ui.set_sleep_pos((mins - 1) as f32 / 59.0);
             ui.set_sleep_label(format!("{mins} min").into());
         }
+        ui.set_has_lighting(caps.lighting && self.lighting_edit.is_some());
+        if let Some(l) = self.lighting_edit {
+            let opt = |e: &Effect| SegOption { value: e.id() as i32, label: e.label().into() };
+            ui.set_lighting_options_a(ModelRc::new(VecModel::from(Effect::ALL[..5].iter().map(opt).collect::<Vec<_>>())));
+            ui.set_lighting_options_b(ModelRc::new(VecModel::from(Effect::ALL[5..].iter().map(opt).collect::<Vec<_>>())));
+            ui.set_lighting_effect(l.effect.id() as i32);
+            ui.set_lighting_color(rgb(l.color));
+            ui.set_lighting_uses_color(l.effect.uses_color());
+            ui.set_lighting_uses_speed(l.effect.uses_speed());
+            ui.set_lighting_speed_pos(l.speed as f32 / 100.0);
+            ui.set_lighting_speed_label(format!("{}%", l.speed).into());
+            ui.set_lighting_brightness_pos(l.brightness as f32 / 100.0);
+            ui.set_lighting_brightness_label(format!("{}%", l.brightness).into());
+        }
         ui.set_autostart(self.autostart);
 
         let fw = match &snap.fw_dongle {
@@ -668,6 +705,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         snap: None,
         edits: Vec::new(),
         sleep_edit: None,
+        lighting_edit: None,
         view: 1,
         busy: true,
         disconnected: None,
@@ -902,8 +940,12 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = weak.upgrade() else { return };
             let st = state.lock().unwrap();
             let v = (st.view as usize).saturating_sub(1);
-            if let Some(stage) = st.edits.get(v).and_then(|p| p.stages.get(idx as usize)) {
-                let [r, g, b] = stage.color;
+            let color = if idx < 0 {
+                st.lighting_edit.map(|l| l.color)
+            } else {
+                st.edits.get(v).and_then(|p| p.stages.get(idx as usize)).map(|s| s.color)
+            };
+            if let Some([r, g, b]) = color {
                 ui.set_picker_stage(idx);
                 ui.set_picker_r(r as i32);
                 ui.set_picker_g(g as i32);
@@ -929,8 +971,48 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             ui.set_picker_hex(format!("#{r:02X}{g:02X}{b:02X}").into());
             let mut st = state.lock().unwrap();
             let v = (st.view as usize).saturating_sub(1);
-            if let Some(stage) = st.edits.get_mut(v).and_then(|p| p.stages.get_mut(idx as usize)) {
+            if idx < 0 {
+                if let Some(l) = st.lighting_edit.as_mut() {
+                    l.color = [r, g, b];
+                }
+            } else if let Some(stage) = st.edits.get_mut(v).and_then(|p| p.stages.get_mut(idx as usize)) {
                 stage.color = [r, g, b];
+            }
+            st.sync_ui(&ui);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        ui.on_lighting_effect_selected(move |id| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut st = state.lock().unwrap();
+            if let (Some(l), Some(e)) = (st.lighting_edit.as_mut(), Effect::from_id(id.clamp(0, 255) as u8)) {
+                l.effect = e;
+            }
+            st.sync_ui(&ui);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        ui.on_lighting_speed_changed(move |pos| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut st = state.lock().unwrap();
+            if let Some(l) = st.lighting_edit.as_mut() {
+                l.speed = (pos.clamp(0.0, 1.0) * 100.0).round() as u8;
+            }
+            st.sync_ui(&ui);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Arc::clone(&state);
+        ui.on_lighting_brightness_changed(move |pos| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut st = state.lock().unwrap();
+            if let Some(l) = st.lighting_edit.as_mut() {
+                l.brightness = (pos.clamp(0.0, 1.0) * 100.0).round() as u8;
             }
             st.sync_ui(&ui);
         });
