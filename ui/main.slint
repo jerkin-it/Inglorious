@@ -704,6 +704,7 @@ export component AppWindow inherits Window {
     in property <bool> busy: true;
     in property <bool> is-dirty: false;
     in property <string> status-text: "";
+    in property <string> app-version: "";
     in property <color> status-color: #34d399;
     in property <string> reload-tip: "Read settings back from the mouse";
 
@@ -1775,6 +1776,14 @@ export component AppWindow inherits Window {
                             text: "Unsaved changes";
                             font-size: 13px;
                             color: #fbbf24;
+                            vertical-alignment: center;
+                        }
+
+                        // App version, shown while the footer has nothing else to say
+                        if !root.busy && root.status-text == "" && !root.is-dirty : Text {
+                            text: root.app-version;
+                            font-size: 12px;
+                            color: #5b6072;
                             vertical-alignment: center;
                         }
                     }

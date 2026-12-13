@@ -713,6 +713,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let Some(instance_handles) = tray::claim_single_instance() else { return Ok(()) };
 
     let ui = AppWindow::new()?;
+    ui.set_app_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
 
     // Procedural mouse silhouette window icon
     let icon_rgba = tray::icon_rgba(64);
