@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,6 +19,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --release --locked
 
       - name: Build
         run: cargo build --release --locked
@@ -28,6 +31,10 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/inglorious.exe, target/release/gdpi.exe dist/
+          choco upgrade innosetup -y --no-progress
+          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup *\ISCC.exe" | Sort-Object FullName | Select-Object -Last 1
+          & $iscc.FullName inglorious.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-FileHash dist/*.exe -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
             Set-Content dist/SHA256SUMS.txt
@@ -37,9 +44,54 @@ jobs:
           name: inglorious-windows-x64
           path: dist/*
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libfontconfig1-dev
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        run: |
+          name=inglorious-linux-x64
+          mkdir -p "dist/$name"
+          cp target/release/inglorious target/release/gdpi README.md LICENSE "dist/$name/"
+          cp packaging/install.sh packaging/inglorious.desktop packaging/inglorious.svg packaging/70-inglorious.rules "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -r "dist/$name"
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$GITHUB_REF_TYPE" == tag ]] || version=dev
+          packaging/make-run.sh "dist/$name.tar.gz" "dist/Inglorious-Setup-$version-x64.run"
+          (cd dist && sha256sum *.tar.gz *.run > SHA256SUMS-linux.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inglorious-linux-x64
+          path: dist/*
+
+  # Attaches the files. Create the release yourself first to have it under your name.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, 'rc') }}

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Inglorious
+Comment=DPI, polling rate and lighting for Glorious mice
+Exec=@BIN@/inglorious
+Icon=inglorious
+Terminal=false
+Categories=Settings;HardwareSettings;
+StartupWMClass=inglorious

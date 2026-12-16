@@ -281,6 +281,14 @@ const SINO_CAPS: Caps = Caps {
     effects: &lighting::SINO_EFFECTS,
 };
 
+/// Where settings are kept: `%APPDATA%\Inglorious`, or `~/.config/Inglorious` on Linux.
+pub fn config_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("Inglorious"))
+}
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -348,7 +356,12 @@ impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 
 fn hid_err(e: hidapi::HidError) -> Error {
-    Error::Hid(e.to_string())
+    let msg = e.to_string();
+    // hidraw nodes are root-only until the udev rule is in place.
+    if cfg!(target_os = "linux") && msg.contains("Permission denied") {
+        return Error::Hid(format!("{msg} (install packaging/70-inglorious.rules, then replug the mouse)"));
+    }
+    Error::Hid(msg)
 }
 
 // ---------------------------------------------------------------------------
@@ -574,13 +587,10 @@ impl Remembered {
     }
 
     fn file(model: &Model) -> Option<PathBuf> {
-        let base = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
         // Renamed after v0.5.0; keep reading the old file name.
         let name = if model.name == "Model I2 Wired" { "Model I 2" } else { model.name };
         let slug: String = name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        Some(base.join("Inglorious").join(format!("{slug}.txt")))
+        Some(config_dir()?.join(format!("{slug}.txt")))
     }
 
     /// Simple line format; anything unreadable falls back to defaults.

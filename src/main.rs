@@ -1,6 +1,7 @@
-//! Inglorious: a small, clean GUI for Glorious Mice on Windows.
+//! Inglorious: a small, clean GUI for Glorious Mice.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod platform;
 mod tray;
 mod update;
 
@@ -410,15 +411,15 @@ impl AppState {
 
     fn toggle_autostart(&mut self) {
         let want = !self.autostart;
-        match tray::set_autostart(want) {
+        match platform::set_autostart(want) {
             Ok(()) => {
                 self.autostart = want;
-                let msg = if want { "Will start with Windows (in the tray)" } else { "Won't start with Windows" };
+                let msg = if want { platform::AUTOSTART_ON_MSG } else { platform::AUTOSTART_OFF_MSG };
                 self.set_status(msg.into(), GOOD_RGB);
             }
             Err(e) => self.set_status(format!("Couldn't change startup setting: {e}"), BAD_RGB),
         }
-        if let Some(t) = &self.tray {
+        if let Some(t) = &mut self.tray {
             t.set_autostart(self.autostart);
         }
     }
@@ -433,7 +434,7 @@ impl AppState {
             }
             Err(e) => self.set_status(format!("Couldn't save the update setting: {e}"), BAD_RGB),
         }
-        if let Some(t) = &self.tray {
+        if let Some(t) = &mut self.tray {
             t.set_update_check(self.update_check);
         }
     }
@@ -702,7 +703,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             Some("off") => false,
             _ => std::process::exit(2), // missing or misspelled value: change nothing
         };
-        if tray::set_autostart(on).is_err() {
+        if platform::set_autostart(on).is_err() {
             std::process::exit(1);
         }
         return Ok(());
@@ -710,9 +711,11 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let start_hidden = args.iter().any(|a| a == "--tray" || a == "--minimized");
 
     // Already running? Bring that window forward instead of opening a second copy.
-    let Some(instance_handles) = tray::claim_single_instance() else { return Ok(()) };
+    let Some(instance_handles) = platform::claim_single_instance() else { return Ok(()) };
 
     let ui = AppWindow::new()?;
+    platform::init_window()?;
+    ui.set_autostart_label(platform::AUTOSTART_LABEL.into());
     ui.set_app_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
 
     // Procedural mouse silhouette window icon
@@ -723,8 +726,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let (tx, worker_rx) = mpsc::channel();
     let (worker_tx, rx) = mpsc::channel();
 
-    tray::refresh_autostart_path();
-    let autostart = tray::autostart_enabled();
+    platform::refresh_autostart_path();
+    let autostart = platform::autostart_enabled();
     let (tray_tx, tray_rx) = mpsc::channel();
 
     // Shared state accessed on the Slint UI thread
@@ -798,7 +801,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
 
     // Start tray & single-instance watcher & worker thread
-    tray::watch_show_requests(instance_handles, tray_tx.clone(), make_wake.clone());
+    platform::watch_show_requests(instance_handles, tray_tx.clone(), make_wake.clone());
     let tray_handle = tray::Tray::new(tray_tx.clone(), make_wake.clone(), autostart, update::check_enabled());
     let has_tray = tray_handle.is_some();
     let visible = !start_hidden || !has_tray;

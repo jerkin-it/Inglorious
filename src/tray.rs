@@ -1,8 +1,9 @@
-//! System tray icon, "Start with Windows" and single-instance support.
+//! The tray icon and its menu: what they contain is decided here, for every platform.
+//! `platform` only draws it.
 
+use crate::platform::TrayBackend;
 use std::sync::mpsc::Sender;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use std::sync::Arc;
 
 pub enum TrayMsg {
     Toggle,
@@ -16,155 +17,137 @@ pub enum TrayMsg {
     Quit,
 }
 
+/// What a click in the menu does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Show,
+    Profile(u8),
+    Autostart,
+    UpdateCheck,
+    OpenUpdate,
+    Quit,
+}
+
+impl Action {
+    pub fn msg(self) -> TrayMsg {
+        match self {
+            Action::Show => TrayMsg::Show,
+            Action::Profile(p) => TrayMsg::Profile(p),
+            Action::Autostart => TrayMsg::Autostart,
+            Action::UpdateCheck => TrayMsg::UpdateCheck,
+            Action::OpenUpdate => TrayMsg::OpenUpdate,
+            Action::Quit => TrayMsg::Quit,
+        }
+    }
+}
+
+pub enum Entry {
+    Item(String, Action),
+    Check(String, bool, Action),
+    Separator,
+}
+
+/// Everything the menu shows.
+#[derive(Clone)]
+pub struct MenuState {
+    profile_count: u8,
+    current: u8,
+    autostart: bool,
+    update_check: bool,
+    update_tag: Option<String>,
+}
+
+impl MenuState {
+    /// The menu itself. Add or change items here.
+    pub fn entries(&self) -> Vec<Entry> {
+        let mut menu = vec![Entry::Item("Open Inglorious".into(), Action::Show)];
+        // Single-profile mice have nothing to switch between.
+        if self.profile_count > 1 {
+            menu.push(Entry::Separator);
+            for p in 1..=self.profile_count {
+                menu.push(Entry::Check(format!("Profile {p}"), p == self.current, Action::Profile(p)));
+            }
+        }
+        menu.push(Entry::Separator);
+        menu.push(Entry::Check(crate::platform::AUTOSTART_LABEL.into(), self.autostart, Action::Autostart));
+        menu.push(Entry::Check("Check for updates on launch".into(), self.update_check, Action::UpdateCheck));
+        if let Some(tag) = &self.update_tag {
+            menu.push(Entry::Item(format!("Update available: {tag} (open download page)"), Action::OpenUpdate));
+        }
+        menu.push(Entry::Separator);
+        menu.push(Entry::Item("Quit".into(), Action::Quit));
+        menu
+    }
+}
+
+pub type SendMsg = Arc<dyn Fn(TrayMsg) + Send + Sync>;
+
 pub struct Tray {
-    icon: TrayIcon,
-    menu: Menu,
-    profiles: Vec<CheckMenuItem>,
-    /// Which profile items are currently in the menu.
-    profile_shown: Vec<bool>,
-    profile_sep: PredefinedMenuItem,
-    autostart: CheckMenuItem,
-    update_check: CheckMenuItem,
-    update_item: Option<MenuItem>,
-    /// Set once the "Update available" item exists, so the menu handler can recognise it.
-    update_id: std::sync::Arc<std::sync::OnceLock<tray_icon::menu::MenuId>>,
+    backend: TrayBackend,
+    state: MenuState,
     tooltip: String,
 }
 
 impl Tray {
     pub fn new<F>(tx: Sender<TrayMsg>, wake: F, autostart_on: bool, update_check_on: bool) -> Option<Self>
     where
-        F: Fn() + Send + Sync + Clone + 'static,
+        F: Fn() + Send + Sync + 'static,
     {
-        let open = MenuItem::new("Open Inglorious", true, None);
-        let profiles: Vec<CheckMenuItem> = (1..=inglorious::PROFILES)
-            .map(|p| CheckMenuItem::new(format!("Profile {p}"), true, false, None))
-            .collect();
-        let autostart = CheckMenuItem::new("Start with Windows", true, autostart_on, None);
-        let update_check = CheckMenuItem::new("Check for updates on launch", true, update_check_on, None);
-        let quit = MenuItem::new("Quit", true, None);
-
-        let menu = Menu::new();
-        menu.append(&open).ok()?;
-        let profile_sep = PredefinedMenuItem::separator();
-        if !profiles.is_empty() {
-            menu.append(&profile_sep).ok()?;
-        }
-        for p in &profiles {
-            menu.append(p).ok()?;
-        }
-        menu.append(&PredefinedMenuItem::separator()).ok()?;
-        menu.append(&autostart).ok()?;
-        menu.append(&update_check).ok()?;
-        menu.append(&PredefinedMenuItem::separator()).ok()?;
-        menu.append(&quit).ok()?;
-
-        let rgba = icon_rgba(32);
-        let icon = TrayIconBuilder::new()
-            .with_menu(Box::new(menu.clone()))
-            .with_menu_on_left_click(false)
-            .with_tooltip("Inglorious")
-            .with_icon(Icon::from_rgba(rgba, 32, 32).ok()?)
-            .build()
-            .ok()?;
-
-        let (tx2, wake2) = (tx.clone(), wake.clone());
-        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-                let _ = tx2.send(TrayMsg::Toggle);
-                wake2();
-            }
-        }));
-
-        let open_id = open.id().clone();
-        let auto_id = autostart.id().clone();
-        let check_id = update_check.id().clone();
-        let quit_id = quit.id().clone();
-        let update_id = std::sync::Arc::new(std::sync::OnceLock::new());
-        let update_id2 = update_id.clone();
-        let profile_ids: Vec<_> = profiles.iter().map(|p| p.id().clone()).collect();
-        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
-            let msg = if e.id == open_id {
-                TrayMsg::Show
-            } else if e.id == auto_id {
-                TrayMsg::Autostart
-            } else if e.id == check_id {
-                TrayMsg::UpdateCheck
-            } else if update_id2.get() == Some(&e.id) {
-                TrayMsg::OpenUpdate
-            } else if e.id == quit_id {
-                TrayMsg::Quit
-            } else if let Some(i) = profile_ids.iter().position(|id| *id == e.id) {
-                TrayMsg::Profile(i as u8 + 1)
-            } else {
-                return;
-            };
-            let _ = tx.send(msg);
+        let send: SendMsg = Arc::new(move |m| {
+            let _ = tx.send(m);
             wake();
-        })));
+        });
+        let state = MenuState {
+            profile_count: inglorious::PROFILES,
+            current: 0,
+            autostart: autostart_on,
+            update_check: update_check_on,
+            update_tag: None,
+        };
+        // `None` when the desktop has no tray; the app then behaves like a normal window.
+        let backend = TrayBackend::new(send, &state)?;
+        Some(Tray { backend, state, tooltip: String::new() })
+    }
 
-        let profile_shown = vec![true; profiles.len()];
-        Some(Tray { icon, menu, profiles, profile_shown, profile_sep, autostart, update_check, update_item: None, update_id, tooltip: String::new() })
+    fn render(&mut self, changed: bool) {
+        // A click can leave a native checkbox out of step with us, so redraw then too.
+        if self.backend.take_clicked() || changed {
+            self.backend.render(&self.state);
+        }
     }
 
     /// Tick the profile that's active on the mouse (0 = none known).
-    pub fn set_profile(&self, current: u8) {
-        for (i, p) in self.profiles.iter().enumerate() {
-            p.set_checked(i as u8 + 1 == current);
-        }
+    pub fn set_profile(&mut self, current: u8) {
+        let changed = std::mem::replace(&mut self.state.current, current) != current;
+        self.render(changed);
     }
 
-    /// Show one menu item per onboard profile (none for single-profile mice).
+    /// Show one menu item per onboard profile.
     pub fn set_profile_count(&mut self, count: u8) {
-        let n = if count > 1 { count as usize } else { 0 };
-        // A separator under "Open" only while profile items follow it.
-        let had = self.profile_shown.iter().any(|&b| b);
-        if n > 0 && !had {
-            let _ = self.menu.insert(&self.profile_sep, 1);
-        } else if n == 0 && had {
-            let _ = self.menu.remove(&self.profile_sep);
-        }
-        for i in 0..self.profiles.len() {
-            let want = i < n;
-            if want == self.profile_shown[i] {
-                continue;
-            }
-            // Profile items sit right after "Open" and a separator, and are always contiguous.
-            let ok = if want {
-                self.menu.insert(&self.profiles[i], 2 + i).is_ok()
-            } else {
-                self.menu.remove(&self.profiles[i]).is_ok()
-            };
-            if ok {
-                self.profile_shown[i] = want;
-            }
-        }
+        let changed = std::mem::replace(&mut self.state.profile_count, count) != count;
+        self.render(changed);
     }
 
-    pub fn set_autostart(&self, on: bool) {
-        self.autostart.set_checked(on);
+    pub fn set_autostart(&mut self, on: bool) {
+        let changed = std::mem::replace(&mut self.state.autostart, on) != on;
+        self.render(changed);
     }
 
-    pub fn set_update_check(&self, on: bool) {
-        self.update_check.set_checked(on);
+    pub fn set_update_check(&mut self, on: bool) {
+        let changed = std::mem::replace(&mut self.state.update_check, on) != on;
+        self.render(changed);
     }
 
-    /// Add "Update available" above the last separator.
+    /// Add the "Update available" item.
     pub fn show_update(&mut self, tag: &str) {
-        if self.update_item.is_some() {
-            return;
-        }
-        let item = MenuItem::new(format!("Update available: {tag} (open download page)"), true, None);
-        let at = self.menu.items().len().saturating_sub(2);
-        if self.menu.insert(&item, at).is_ok() {
-            let _ = self.update_id.set(item.id().clone());
-            self.update_item = Some(item);
-        }
+        let changed = self.state.update_tag.is_none();
+        self.state.update_tag.get_or_insert_with(|| tag.to_string());
+        self.render(changed);
     }
 
     pub fn set_tooltip(&mut self, text: String) {
         if text != self.tooltip {
-            let _ = self.icon.set_tooltip(Some(&text));
+            self.backend.set_tooltip(&text);
             self.tooltip = text;
         }
     }
@@ -216,143 +199,4 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
         }
     }
     out
-}
-
-// ---------------------------------------------------------------------------
-// Start with Windows (HKCU Run key, no admin needed)
-// ---------------------------------------------------------------------------
-
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_NAME: &str = "Inglorious";
-
-fn autostart_command() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    Some(format!("\"{}\" --tray", exe.display()))
-}
-
-pub fn autostart_enabled() -> bool {
-    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-        .open_subkey(RUN_KEY)
-        .and_then(|k| k.get_value::<String, _>(RUN_NAME))
-        .is_ok()
-}
-
-pub fn set_autostart(on: bool) -> std::io::Result<()> {
-    let (key, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).create_subkey(RUN_KEY)?;
-    if on {
-        let cmd = autostart_command().ok_or_else(|| std::io::Error::other("cannot locate exe"))?;
-        key.set_value(RUN_NAME, &cmd)
-    } else {
-        match key.delete_value(RUN_NAME) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            r => r,
-        }
-    }
-}
-
-/// Startup entry name used before the app was renamed to Inglorious.
-const LEGACY_RUN_NAME: &str = "GloriousTune";
-
-/// If autostart is on but the exe has moved, point the entry at the current location.
-/// Also migrates the pre-rename "GloriousTune" entry.
-pub fn refresh_autostart_path() {
-    let Some(cmd) = autostart_command() else { return };
-    let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-    if let Ok(k) = key.open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_READ | winreg::enums::KEY_WRITE) {
-        if k.get_value::<String, _>(LEGACY_RUN_NAME).is_ok() {
-            let _ = k.delete_value(LEGACY_RUN_NAME);
-            let _ = k.set_value(RUN_NAME, &cmd);
-        }
-        if let Ok(v) = k.get_value::<String, _>(RUN_NAME) {
-            if v != cmd {
-                let _ = k.set_value(RUN_NAME, &cmd);
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Single instance: a second launch signals the first one to show its window.
-// ---------------------------------------------------------------------------
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn CreateMutexW(attr: *const u8, owner: i32, name: *const u16) -> isize;
-    fn GetLastError() -> u32;
-    fn CreateEventW(attr: *const u8, manual_reset: i32, initial: i32, name: *const u16) -> isize;
-    fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> isize;
-    fn SetEvent(h: isize) -> i32;
-    fn WaitForSingleObject(h: isize, ms: u32) -> u32;
-    fn CloseHandle(h: isize) -> i32;
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-const MUTEX_NAME: &str = "Local\\Inglorious.Instance";
-const SHOW_EVENT: &str = "Local\\Inglorious.Show";
-
-struct OwnedHandle(isize);
-
-impl OwnedHandle {
-    fn raw(&self) -> isize {
-        self.0
-    }
-}
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if self.0 != 0 {
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-pub struct InstanceHandles {
-    _mutex: OwnedHandle,
-    show_event: OwnedHandle,
-}
-
-/// Returns the "show window" event handle if we're the first instance.
-/// Otherwise wakes the running instance and returns `None`.
-pub fn claim_single_instance() -> Option<InstanceHandles> {
-    unsafe {
-        let event = CreateEventW(std::ptr::null(), 0, 0, wide(SHOW_EVENT).as_ptr());
-        if event == 0 {
-            return None;
-        }
-        let show_event = OwnedHandle(event);
-        let m = CreateMutexW(std::ptr::null(), 0, wide(MUTEX_NAME).as_ptr());
-        if m == 0 {
-            return None;
-        }
-        let mutex = OwnedHandle(m);
-        if GetLastError() == 183 {
-            // ERROR_ALREADY_EXISTS
-            let ev = OpenEventW(0x0002, 0, wide(SHOW_EVENT).as_ptr()); // EVENT_MODIFY_STATE
-            if ev != 0 {
-                let event = OwnedHandle(ev);
-                SetEvent(event.raw());
-            }
-            return None;
-        }
-        Some(InstanceHandles { _mutex: mutex, show_event })
-    }
-}
-
-/// Background thread: whenever another launch signals us, ask the UI to show itself.
-pub fn watch_show_requests<F>(handles: InstanceHandles, tx: Sender<TrayMsg>, wake: F)
-where
-    F: Fn() + Send + Sync + 'static,
-{
-    std::thread::spawn(move || loop {
-        if unsafe { WaitForSingleObject(handles.show_event.raw(), 0xFFFF_FFFF) } != 0 {
-            return;
-        }
-        let _ = tx.send(TrayMsg::Show);
-        wake();
-    });
 }

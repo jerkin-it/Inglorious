@@ -685,6 +685,7 @@ export component AppWindow inherits Window {
 
     // Connection / device status
     in property <bool> has-snapshot: false;
+    in property <string> autostart-label: "Start with Windows";
     in property <string> header-title: "INGLORIOUS";
     in property <string> header-sub: "Inglorious";
     in property <bool> has-battery: false;
@@ -1638,8 +1639,8 @@ export component AppWindow inherits Window {
                                     TipLabel {
                                         width: 120px;
                                         height: 24px;
-                                        text: "Start with Windows";
-                                        tip-title: "Start with Windows";
+                                        text: root.autostart-label;
+                                        tip-title: root.autostart-label;
                                         tip-body: "Launch Inglorious quietly in the system tray when you sign in. Closing the window always keeps it running in the tray; use Quit in the tray menu to exit.";
                                         tip-above: true;
                                         show-tip(t, b, x, y, a) => { root.show-tip(t, b, x, y, a); }
@@ -1650,7 +1651,7 @@ export component AppWindow inherits Window {
                                         checked: root.autostart;
                                         accent: root.accent;
                                         accent-fg: root.accent-fg;
-                                        tip-title: "Start with Windows";
+                                        tip-title: root.autostart-label;
                                         tip-body: "Launch Inglorious quietly in the system tray when you sign in. Closing the window always keeps it running in the tray; use Quit in the tray menu to exit.";
                                         tip-above: true;
                                         toggled(v) => { root.autostart-toggled(v); }

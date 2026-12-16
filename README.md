@@ -1,6 +1,6 @@
 # Inglorious
 
-**A tiny, open-source replacement for Glorious CORE, for Glorious Mice on Windows.**
+**A tiny, open-source replacement for Glorious CORE, for Glorious Mice on Windows and Linux.**
 
 Change DPI, polling rate, lift-off distance, motion sync and debounce from a clean
 app that sits in your system tray. Now completely rewritten from `egui` to **Slint**
@@ -47,9 +47,11 @@ and opens instantly.
 | Model I 2 Wireless, cable and dongle (VID `093a`, PID `821a` cable / `821d` dongle) | 🧪 Added, untested on hardware. Same limits as the Model I 2 wired. Bluetooth isn't supported |
 | Model O 2 Pro, Series One/Two Pro and other "Pro Wireless" mice | ❓ Probably the same protocol, but not supported yet ([help wanted](#adding-another-mouse)) |
 
-Windows 10/11, 64-bit.
+Windows 10/11, 64-bit, or Linux (see below).
 
 ## Install
+
+Linux users: see [Linux](#linux).
 
 1. Download **`Inglorious-Setup-*-x64.exe`** (Windows installer, includes `gdpi.exe` and optional Start with Windows) — or download standalone `inglorious.exe` / `gdpi.exe` — from [**Releases**](../../releases/latest).
 2. Run the installer (or run `inglorious.exe` directly).
@@ -60,6 +62,27 @@ Windows 10/11, 64-bit.
 > code-signed. Click **More info → Run anyway**, or build it yourself (below). Release
 > binaries are built from this source by GitHub Actions; you can check the
 > workflow run for any release.
+
+## Linux
+
+Build and install from source (needs [Rust](https://rustup.rs) 1.89+, a C compiler,
+`pkg-config`, `libudev` and `fontconfig`):
+
+```
+./packaging/install.sh
+```
+
+No Rust needed with a release: download `Inglorious-Setup-*-x64.run` from
+[**Releases**](../../releases) and run `sh Inglorious-Setup-*-x64.run` (add `--uninstall` to
+remove it). `inglorious-linux-x64.tar.gz` holds the same files; unpack it and run `./install.sh`.
+
+It puts `inglorious` and `gdpi` in `~/.local/bin`, adds a menu entry, and (with `sudo`)
+installs a udev rule so your user can talk to the mouse. `./packaging/install.sh --uninstall`
+removes everything.
+
+The differences from Windows: the toggle reads **Start on login** (an XDG autostart entry),
+and the tray icon needs a desktop with StatusNotifierItem support (KDE has it; GNOME needs
+the AppIndicator extension). Without a tray, closing the window quits.
 
 ## Using it
 
@@ -125,8 +148,18 @@ readable JavaScript) and was confirmed on hardware. Every command is documented 
 | `src/lib.rs` | Protocol library: opens the device, reads and writes every setting |
 | `src/main.rs` | The GUI backend ([Slint](https://slint.dev)) |
 | `ui/main.slint` | Declarative Slint UI layout and widgets |
-| `src/tray.rs` | Tray icon, Start with Windows, single instance |
+| `src/tray.rs` | Tray icon and menu |
+| `src/platform/` | The only OS-specific code (Windows, Linux) |
+| `packaging/`, `inglorious.iss` | Linux and Windows installers |
 | `src/bin/gdpi.rs` | Command-line tool |
+
+### Keeping platforms in step
+
+Windows and Linux are built from the same code. Mice, protocol, window and tray menu are
+each written once; only `src/platform/` differs. If something there needs a new function,
+add it to both files (the list is at the top of `src/platform/mod.rs`). CI builds and tests
+both on every push, and a `v*` tag releases both. To bump the version, change `Cargo.toml`
+and `inglorious.iss` (a test fails if they differ).
 
 ## Adding another mouse
 

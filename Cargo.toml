@@ -1,6 +1,6 @@
 [package]
 name = "inglorious"
-version = "0.6.2"
+version = "0.7.0-rc"
 edition = "2021"
 description = "Tiny open-source replacement for Glorious CORE: DPI, polling rate and more for Glorious Mice"
 repository = "https://github.com/jerkin-it/Inglorious"
@@ -23,8 +23,13 @@ path = "src/bin/gdpi.rs"
 [dependencies]
 hidapi = "2.6"
 slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "accessibility", "compat-1-2"] }
+
+[target.'cfg(windows)'.dependencies]
 tray-icon = "0.27"
 winreg = "0.56"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
 
 [build-dependencies]
 slint-build = "1.19.1"
